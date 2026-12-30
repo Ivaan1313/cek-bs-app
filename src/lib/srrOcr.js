@@ -27,7 +27,7 @@ Format JSON wajib:
 
 Aturan ketat:
 - nomor_srr: string nomor dokumen SRR/retur (kosong "" jika tidak terbaca).
-- toko: string nama toko/outlet/pelanggan (kosong "" jika tidak terbaca).
+- toko: HANYA nama toko/outlet saja, singkat, tanpa alamat, tanpa kota, tanpa kode outlet. Ambil dari baris nama di bawah "Terima dari" atau dari "Pengiriman ke" (nama sebelum tanda hubung kota). Contoh: dokumen bertuliskan "201560 AFONG PS WARUNG BUNCIT LOS A 77 BANGKA JAKARTA SELATAN" dan "Pengiriman ke: AFONG - JAKARTA SELATAN" maka toko = "AFONG" saja. Kosong "" jika tidak terbaca.
 - tanggal: string format YYYY-MM-DD (konversi jika di dokumen DD/MM/YYYY atau sejenisnya; kosong "" jika tidak terbaca).
 - nilai: angka rupiah >= 0 tanpa simbol Rp dan tanpa pemisah ribuan (0 jika tidak terbaca).
 - items: array daftar barang retur/BS. Tiap item berisi:
