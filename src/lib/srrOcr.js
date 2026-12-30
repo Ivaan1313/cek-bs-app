@@ -33,8 +33,7 @@ Aturan ketat:
 - items: array daftar barang retur/BS. Tiap item berisi:
   - nama: string nama barang.
   - kode: string kode/SKU barang (kosong "" jika tidak ada).
-  - pkg: angka bulat >= 0 untuk jumlah karton/dus/pack/PKG (0 jika tidak ada).
-  - frc: angka bulat >= 0 untuk jumlah pcs/eceran/satuan/FRC (0 jika tidak ada).
+  - pkg dan frc: PENTING, di dokumen SRR kuantitas tiap item tertulis sebagai DUA angka berdampingan di kolom KWANTITAS. Angka SEBELAH KIRI selalu PKG (karton), angka SEBELAH KANAN selalu FRC (pcs/eceran). Jangan pernah tertukar. Contoh baris tertulis "2    0" berarti pkg=2, frc=0. Contoh "0    5" berarti pkg=0, frc=5. Contoh "1    12" berarti pkg=1, frc=12. Jika hanya satu angka terbaca di kolom kuantitas, angka itu PKG dan frc=0, kecuali dokumen jelas menulis satuan pcs. Abaikan tanda centang/tulisan tangan di antara kedua angka itu. pkg dan frc angka bulat >= 0.
   - kondisi: string alasan/kondisi BS seperti Rusak, Kedaluwarsa, Bocor, Penyok, atau keterangan lain (kosong "" jika tidak tertulis).
 - Field yang tidak terbaca wajib diisi "" (string), 0 (angka), atau [] (array).
 - Jika foto bukan dokumen SRR/retur Bad Stock atau tidak terbaca sama sekali, kembalikan semua kosong: {"nomor_srr":"","toko":"","tanggal":"","nilai":0,"items":[]}.`;
