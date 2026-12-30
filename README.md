@@ -45,3 +45,5 @@ npm run build
 # Pratinjau hasil build
 npm run preview
 ```
+
+Fitur foto SRR auto kebaca memakai env server GEMINI_API_KEY (Gemini Flash-Lite). Tanpa env itu tombol baca otomatis menampilkan pesan belum aktif dan form manual tetap jalan.
