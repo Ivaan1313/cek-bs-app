@@ -10,7 +10,10 @@ import {
   validateSrrForm,
 } from '../lib/bsLogic.js';
 import { blobToBase64, compressImageToJpeg, formatFileSize } from '../lib/imageCompress.js';
-import { mergeScannedDataIntoForm } from '../lib/srrOcr.js';
+import {
+  mergeMultipleScanResults,
+  mergeScannedDataIntoForm,
+} from '../lib/srrOcr.js';
 import {
   insertSrrAndItems,
   mapSupabaseError,
@@ -45,8 +48,10 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
   const [photoError, setPhotoError] = useState('');
   const [photoNotice, setPhotoNotice] = useState('');
   const [readingPhoto, setReadingPhoto] = useState(false);
+  const [scanProgress, setScanProgress] = useState('');
   const [scanStatus, setScanStatus] = useState('idle'); // 'idle' | 'success' | 'empty' | 'error'
   const [scanMessage, setScanMessage] = useState('');
+  const [scanMismatchPhotos, setScanMismatchPhotos] = useState([]);
 
   const [nomorSrr, setNomorSrr] = useState('');
   const [toko, setToko] = useState('');
@@ -87,8 +92,10 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
     scanAbortRef.current?.abort();
     scanAbortRef.current = null;
     setReadingPhoto(false);
+    setScanProgress('');
     setScanStatus('idle');
     setScanMessage('');
+    setScanMismatchPhotos([]);
   };
 
   const clearAllPhotos = () => {
@@ -107,10 +114,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
   };
 
   const removePhotoAt = (localId) => {
-    const isFirstPhoto = photos[0]?.localId === localId;
-    if (isFirstPhoto) {
-      resetScanState();
-    }
+    resetScanState();
     setPhotos((prev) => {
       const target = prev.find((p) => p.localId === localId);
       if (target?.previewUrl) {
@@ -142,9 +146,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
       return;
     }
 
-    if (currentCount === 0) {
-      resetScanState();
-    }
+    resetScanState();
 
     setCompressing(true);
     const added = [];
@@ -197,44 +199,97 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
     }
   };
 
-  const firstPhoto = photos[0] || null;
   const isAtPhotoLimit = photos.length >= MAX_PHOTOS_PER_SRR;
 
   const handleAutoReadPhoto = async () => {
-    if (!firstPhoto?.blob || readingPhoto || saving || compressing) return;
+    if (photos.length === 0 || readingPhoto || saving || compressing) return;
+
+    const photosToScan = photos.slice(0, MAX_PHOTOS_PER_SRR);
+    const totalPhotos = photosToScan.length;
 
     scanAbortRef.current?.abort();
     const controller = new AbortController();
     scanAbortRef.current = controller;
 
     setReadingPhoto(true);
+    setScanProgress(`Membaca foto 1 dari ${totalPhotos}...`);
     setScanStatus('idle');
     setScanMessage('');
+    setScanMismatchPhotos([]);
 
     try {
-      const imageBase64 = await blobToBase64(firstPhoto.blob);
-      const mimeType = firstPhoto.blob.type || 'image/jpeg';
+      const scanResults = [];
 
-      const response = await fetch('/api/baca-srr', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          image_base64: imageBase64,
-          mime_type: mimeType,
-        }),
-        signal: controller.signal,
-      });
+      for (let i = 0; i < totalPhotos; i += 1) {
+        if (controller.signal.aborted) return;
 
-      const payload = await response.json().catch(() => null);
+        const photoNum = i + 1;
+        setScanProgress(`Membaca foto ${photoNum} dari ${totalPhotos}...`);
 
-      if (!response.ok) {
-        const errMsg =
-          (typeof payload?.error === 'string' && payload.error.trim()) ||
-          'Gagal membaca foto otomatis. Silakan isi manual.';
+        const targetPhoto = photosToScan[i];
+        if (!targetPhoto?.blob) {
+          setScanStatus('error');
+          setScanMessage(
+            totalPhotos > 1
+              ? `Foto ${photoNum} dari ${totalPhotos} tidak dapat dibaca. Isian form tidak diubah.`
+              : 'Foto tidak dapat dibaca. Silakan isi manual.'
+          );
+          return;
+        }
+
+        let response;
+        try {
+          const imageBase64 = await blobToBase64(targetPhoto.blob);
+          const mimeType = targetPhoto.blob.type || 'image/jpeg';
+
+          response = await fetch('/api/baca-srr', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              image_base64: imageBase64,
+              mime_type: mimeType,
+            }),
+            signal: controller.signal,
+          });
+        } catch (err) {
+          if (err?.name === 'AbortError') return;
+          setScanStatus('error');
+          setScanMessage(
+            totalPhotos > 1
+              ? `Gagal terhubung saat membaca foto ${photoNum} dari ${totalPhotos}. Periksa koneksi atau isi manual. Isian form tidak diubah.`
+              : 'Tidak dapat terhubung ke layanan baca otomatis. Periksa koneksi atau isi manual.'
+          );
+          return;
+        }
+
+        const payload = await response.json().catch(() => null);
+
+        if (!response.ok || !payload || typeof payload !== 'object') {
+          const rawErr =
+            (typeof payload?.error === 'string' && payload.error.trim()) ||
+            'Gagal membaca foto otomatis. Silakan isi manual.';
+          setScanStatus('error');
+          setScanMessage(
+            totalPhotos > 1
+              ? `Gagal pada foto ${photoNum} dari ${totalPhotos}: ${rawErr} Isian form tidak diubah.`
+              : rawErr
+          );
+          return;
+        }
+
+        scanResults.push(payload);
+      }
+
+      if (controller.signal.aborted) return;
+
+      const combined = mergeMultipleScanResults(scanResults);
+
+      if (!combined.ok) {
         setScanStatus('error');
-        setScanMessage(errMsg);
+        setScanMessage(combined.error);
+        setScanMismatchPhotos(combined.photoNumbers || []);
         return;
       }
 
@@ -246,7 +301,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
           nilai,
           items,
         },
-        payload,
+        combined.data,
         () => {
           const id = nextItemIdRef.current;
           nextItemIdRef.current += 1;
@@ -257,7 +312,9 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
       if (merged.empty) {
         setScanStatus('empty');
         setScanMessage(
-          'Foto tidak terbaca atau bukan dokumen SRR. Isian Anda tidak diubah, silakan isi manual.'
+          totalPhotos > 1
+            ? 'Semua foto tidak terbaca atau bukan dokumen SRR. Isian Anda tidak diubah, silakan isi manual.'
+            : 'Foto tidak terbaca atau bukan dokumen SRR. Isian Anda tidak diubah, silakan isi manual.'
         );
         return;
       }
@@ -287,17 +344,16 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
       });
       setSubmitError('');
       setScanStatus('success');
-      setScanMessage('Terbaca, periksa lagi sebelum simpan');
-    } catch (err) {
-      if (err?.name === 'AbortError') return;
-      setScanStatus('error');
       setScanMessage(
-        'Tidak dapat terhubung ke layanan baca otomatis. Periksa koneksi atau isi manual.'
+        totalPhotos > 1
+          ? `Terbaca dari ${totalPhotos} foto, periksa lagi sebelum simpan`
+          : 'Terbaca, periksa lagi sebelum simpan'
       );
     } finally {
       if (scanAbortRef.current === controller) {
         scanAbortRef.current = null;
         setReadingPhoto(false);
+        setScanProgress('');
       }
     }
   };
@@ -577,7 +633,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
               {readingPhoto ? (
                 <>
                   <span className="btn-spinner" aria-hidden="true" />
-                  Sedang membaca foto...
+                  {scanProgress || 'Sedang membaca foto...'}
                 </>
               ) : (
                 <>
@@ -588,10 +644,15 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
             </button>
             {photos.length > 1 && (
               <span className="field-hint">
-                Baca otomatis membaca dari foto pertama (#1).
+                Membaca semua {photos.length} foto berurutan dan menggabungkan item dari 1 SRR yang sama.
               </span>
             )}
 
+            {readingPhoto && scanProgress && (
+              <div className="alert alert-info tabular" role="status" aria-live="polite">
+                {scanProgress}
+              </div>
+            )}
             {scanStatus === 'success' && scanMessage && (
               <div className="alert alert-ok" role="status">
                 {scanMessage}
@@ -604,7 +665,27 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
             )}
             {scanStatus === 'error' && scanMessage && (
               <div className="alert alert-error" role="alert">
-                {scanMessage}
+                {scanMismatchPhotos.length > 0 ? (
+                  <>
+                    <strong>{scanMessage}</strong>
+                    <div className="scan-mismatch-list">
+                      <span>Nomor SRR yang terbaca:</span>
+                      <ul className="scan-nomor-list">
+                        {scanMismatchPhotos.map((entry) => (
+                          <li key={`${entry.photoIndex}-${entry.nomor_srr}`}>
+                            Foto #{entry.photoIndex}:{' '}
+                            <span className="mono">{entry.nomor_srr}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <span>
+                        Hapus foto SRR yang berbeda lalu klik Baca Otomatis lagi.
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  scanMessage
+                )}
               </div>
             )}
           </>

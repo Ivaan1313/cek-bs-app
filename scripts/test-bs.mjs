@@ -27,8 +27,10 @@ import {
   extractJsonObjectFromText,
   isSrrScanResultEmpty,
   mapScannedKondisiToForm,
+  mergeMultipleScanResults,
   mergeScannedDataIntoForm,
   normalizeIsoDate,
+  normalizeNomorSrrForCompare,
   normalizeNonNegativeNumber,
   normalizeSrrScanResult,
   parseGeminiSrrResponse,
@@ -799,6 +801,211 @@ await test('planPhotoAddition menegakkan batas maksimal 10 foto per SRR', () => 
   assert.equal(p4.accepted.length, 10);
   assert.equal(p4.skippedCount, 0);
   assert.equal(p4.limitReached, true);
+});
+
+await test('normalizeNomorSrrForCompare menormalisasi spasi, huruf besar, dan tanda hubung', () => {
+  assert.equal(normalizeNomorSrrForCompare('  srr-2026-001  '), 'SRR2026001');
+  assert.equal(normalizeNomorSrrForCompare('SRR 2026 - 001'), 'SRR2026001');
+  assert.equal(normalizeNomorSrrForCompare('SRR/2026–001'), 'SRR/2026001');
+  assert.equal(normalizeNomorSrrForCompare('   '), '');
+  assert.equal(normalizeNomorSrrForCompare(null), '');
+});
+
+await test('mergeMultipleScanResults menolak jika ada lebih dari 1 nomor SRR berbeda', () => {
+  const rejected = mergeMultipleScanResults([
+    {
+      nomor_srr: 'SRR-2026-001',
+      toko: 'AFONG',
+      tanggal: '2026-12-28',
+      nilai: 150000,
+      items: [{ nama: 'Mie Instan', kode: 'M-1', pkg: 1, frc: 0, kondisi: 'Rusak' }],
+    },
+    {
+      nomor_srr: '',
+      toko: '',
+      tanggal: '',
+      nilai: 0,
+      items: [{ nama: 'Saus Botol', kode: 'S-1', pkg: 0, frc: 2, kondisi: 'Bocor' }],
+    },
+    {
+      nomor_srr: 'SRR-2026-002',
+      toko: 'TOKO MAKMUR',
+      tanggal: '2026-12-29',
+      nilai: 200000,
+      items: [{ nama: 'Susu UHT', kode: 'U-1', pkg: 2, frc: 0, kondisi: 'Penyok' }],
+    },
+    {
+      nomor_srr: ' srr 2026 001 ',
+      toko: 'AFONG',
+      tanggal: '2026-12-28',
+      nilai: 150000,
+      items: [],
+    },
+  ]);
+
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.error, 'Hanya diperbolehkan 1 SRR');
+  assert.deepEqual(rejected.nomorList, ['SRR-2026-001', 'SRR-2026-002']);
+  assert.deepEqual(rejected.photoNumbers, [
+    { photoIndex: 1, nomor_srr: 'SRR-2026-001' },
+    { photoIndex: 3, nomor_srr: 'SRR-2026-002' },
+    { photoIndex: 4, nomor_srr: 'srr 2026 001' },
+  ]);
+  assert.equal(rejected.data, undefined);
+});
+
+await test('mergeMultipleScanResults menggabungkan beberapa foto dengan nomor SRR sama dan menduplikasi item secara tepat', () => {
+  const merged = mergeMultipleScanResults([
+    {
+      nomor_srr: 'SRR-2026-010',
+      toko: '',
+      tanggal: '2026-12-28',
+      nilai: 120000,
+      items: [
+        { nama: 'Teh Botol 350ml', kode: 'TB-01', pkg: 2, frc: 0, kondisi: 'Bocor' },
+        { nama: 'Kopi Sachet', kode: 'KP-02', pkg: 1, frc: 5, kondisi: 'Rusak' },
+      ],
+    },
+    {
+      nomor_srr: '  srr 2026 - 010 ',
+      toko: 'AFONG',
+      tanggal: '2026-12-29',
+      nilai: 350000,
+      items: [
+        // Dobel persis (beda huruf besar/spasi) -> harus diambil sekali
+        { nama: '  teh botol 350ml ', kode: 'tb-01', pkg: 2, frc: 0, kondisi: 'Rusak' },
+        // Nama & kode sama, tapi frc beda -> tetap diambil
+        { nama: 'Teh Botol 350ml', kode: 'TB-01', pkg: 2, frc: 3, kondisi: 'Bocor' },
+        // Item baru
+        { nama: 'Biskuit Cokelat', kode: 'BSK-9', pkg: 0, frc: 4, kondisi: 'Kedaluwarsa' },
+      ],
+    },
+    {
+      nomor_srr: 'SRR2026010',
+      toko: 'TOKO LAIN',
+      tanggal: '',
+      nilai: 200000,
+      items: [
+        // Dobel persis dari foto 2 -> diabaikan
+        { nama: 'BISKUIT COKELAT', kode: ' bsk-9 ', pkg: 0, frc: 4, kondisi: 'Kedaluwarsa' },
+      ],
+    },
+  ]);
+
+  assert.equal(merged.ok, true);
+  assert.deepEqual(merged.nomorList, ['SRR-2026-010']);
+  assert.equal(merged.data.nomor_srr, 'SRR-2026-010');
+  assert.equal(merged.data.toko, 'AFONG');
+  assert.equal(merged.data.tanggal, '2026-12-28');
+  assert.equal(merged.data.nilai, 350000);
+  assert.equal(merged.data.items.length, 4);
+  assert.deepEqual(
+    merged.data.items.map((it) => `${it.nama}|${it.kode}|${it.pkg}|${it.frc}`),
+    [
+      'Teh Botol 350ml|TB-01|2|0',
+      'Kopi Sachet|KP-02|1|5',
+      'Teh Botol 350ml|TB-01|2|3',
+      'Biskuit Cokelat|BSK-9|0|4',
+    ]
+  );
+});
+
+await test('mergeMultipleScanResults menggabungkan 1 foto bernomor SRR dan foto barang tanpa nomor dengan header dari foto bernomor', () => {
+  const merged = mergeMultipleScanResults([
+    {
+      nomor_srr: '',
+      toko: 'Noise Label Kardus',
+      tanggal: '2025-01-01',
+      nilai: 999999,
+      items: [
+        { nama: 'Susu Kaleng', kode: 'SK-1', pkg: 0, frc: 3, kondisi: 'Penyok' },
+      ],
+    },
+    {
+      nomor_srr: 'SRR-2026-055',
+      toko: 'TOKO BERKAH',
+      tanggal: '2026-12-30',
+      nilai: 175000,
+      items: [
+        { nama: 'Susu Kaleng', kode: 'sk-1', pkg: 0, frc: 3, kondisi: 'Penyok' },
+        { nama: 'Sirup Jeruk', kode: 'SJ-2', pkg: 1, frc: 0, kondisi: 'Bocor' },
+      ],
+    },
+    {
+      nomor_srr: '',
+      toko: '',
+      tanggal: '',
+      nilai: 0,
+      items: [
+        { nama: 'Minyak Goreng 1L', kode: '', pkg: 0, frc: 2, kondisi: 'Bocor' },
+      ],
+    },
+  ]);
+
+  assert.equal(merged.ok, true);
+  assert.equal(merged.data.nomor_srr, 'SRR-2026-055');
+  assert.equal(merged.data.toko, 'TOKO BERKAH');
+  assert.equal(merged.data.tanggal, '2026-12-30');
+  assert.equal(merged.data.nilai, 175000);
+  assert.equal(merged.data.items.length, 3);
+  assert.deepEqual(
+    merged.data.items.map((it) => it.nama),
+    ['Susu Kaleng', 'Sirup Jeruk', 'Minyak Goreng 1L']
+  );
+});
+
+await test('mergeMultipleScanResults menangani foto tanpa nomor semua, hasil kosong, dan batas MAX_ITEMS_COUNT', () => {
+  const allEmpty = mergeMultipleScanResults([
+    { nomor_srr: '', toko: '', tanggal: '', nilai: 0, items: [] },
+    { nomor_srr: '', toko: '', tanggal: '', nilai: 0, items: [] },
+  ]);
+  assert.equal(allEmpty.ok, true);
+  assert.equal(isSrrScanResultEmpty(allEmpty.data), true);
+
+  const noNumberWithData = mergeMultipleScanResults([
+    {
+      nomor_srr: '',
+      toko: 'TOKO TANPA NOMOR',
+      tanggal: '2026-12-27',
+      nilai: 50000,
+      items: [{ nama: 'Item A', kode: 'A1', pkg: 1, frc: 0, kondisi: 'Rusak' }],
+    },
+    {
+      nomor_srr: '',
+      toko: '',
+      tanggal: '',
+      nilai: 80000,
+      items: [{ nama: 'Item B', kode: 'B1', pkg: 0, frc: 2, kondisi: 'Bocor' }],
+    },
+  ]);
+  assert.equal(noNumberWithData.ok, true);
+  assert.equal(noNumberWithData.data.nomor_srr, '');
+  assert.equal(noNumberWithData.data.toko, 'TOKO TANPA NOMOR');
+  assert.equal(noNumberWithData.data.tanggal, '2026-12-27');
+  assert.equal(noNumberWithData.data.nilai, 80000);
+  assert.equal(noNumberWithData.data.items.length, 2);
+
+  // Pastikan total item gabungan dibatasi MAX_ITEMS_COUNT (100)
+  const batch1 = Array.from({ length: 70 }, (_, idx) => ({
+    nama: `Barang ${idx + 1}`,
+    kode: `K-${idx + 1}`,
+    pkg: 1,
+    frc: 0,
+    kondisi: 'Rusak',
+  }));
+  const batch2 = Array.from({ length: 70 }, (_, idx) => ({
+    nama: `Barang ${idx + 71}`,
+    kode: `K-${idx + 71}`,
+    pkg: 1,
+    frc: 0,
+    kondisi: 'Rusak',
+  }));
+  const capped = mergeMultipleScanResults([
+    { nomor_srr: 'SRR-BIG', items: batch1 },
+    { nomor_srr: 'SRR-BIG', items: batch2 },
+  ]);
+  assert.equal(capped.ok, true);
+  assert.equal(capped.data.items.length, MAX_ITEMS_COUNT);
 });
 
 if (process.exitCode && process.exitCode !== 0) {

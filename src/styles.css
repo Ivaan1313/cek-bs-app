@@ -1023,6 +1023,21 @@ textarea:disabled {
   flex-shrink: 0;
 }
 
+.scan-mismatch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.scan-nomor-list {
+  margin: 2px 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 /* Dynamic BS Item Rows */
 .item-card {
   border: 1px solid var(--border);

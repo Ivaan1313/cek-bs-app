@@ -471,3 +471,106 @@ export function mergeScannedDataIntoForm(currentForm, scannedData, allocateItemI
     nextForm,
   };
 }
+
+export function normalizeNomorSrrForCompare(raw) {
+  if (typeof raw !== 'string' && typeof raw !== 'number') {
+    return '';
+  }
+  return String(raw)
+    .trim()
+    .toUpperCase()
+    .replace(/[\s\-\u2010-\u2015]+/g, '');
+}
+
+export function mergeMultipleScanResults(results) {
+  const list = Array.isArray(results) ? results : [];
+  const normalizedResults = list.map((entry) => normalizeSrrScanResult(entry));
+
+  const seenNomorKeys = new Map(); // normalizedKey -> first display nomor_srr
+  const photoNumbers = [];
+  const numberedResults = [];
+
+  for (let i = 0; i < normalizedResults.length; i += 1) {
+    const res = normalizedResults[i];
+    const compareKey = normalizeNomorSrrForCompare(res.nomor_srr);
+    if (compareKey) {
+      numberedResults.push(res);
+      photoNumbers.push({
+        photoIndex: i + 1,
+        nomor_srr: res.nomor_srr,
+      });
+      if (!seenNomorKeys.has(compareKey)) {
+        seenNomorKeys.set(compareKey, res.nomor_srr);
+      }
+    }
+  }
+
+  const nomorList = Array.from(seenNomorKeys.values());
+
+  if (seenNomorKeys.size > 1) {
+    return {
+      ok: false,
+      error: 'Hanya diperbolehkan 1 SRR',
+      nomorList,
+      photoNumbers,
+    };
+  }
+
+  const headerSources =
+    numberedResults.length > 0 ? numberedResults : normalizedResults;
+
+  let nomor_srr = '';
+  let toko = '';
+  let tanggal = '';
+  let nilai = 0;
+
+  for (const src of headerSources) {
+    if (!nomor_srr && src.nomor_srr) {
+      nomor_srr = src.nomor_srr;
+    }
+    if (!toko && src.toko) {
+      toko = src.toko;
+    }
+    if (!tanggal && src.tanggal) {
+      tanggal = src.tanggal;
+    }
+    if (src.nilai > nilai) {
+      nilai = src.nilai;
+    }
+  }
+
+  const mergedItems = [];
+  const seenItemKeys = new Set();
+
+  for (const src of normalizedResults) {
+    for (const item of src.items) {
+      if (mergedItems.length >= MAX_ITEMS_COUNT) {
+        break;
+      }
+      const key = `${item.nama.trim().toLowerCase()}\u0000${item.kode
+        .trim()
+        .toLowerCase()}\u0000${item.pkg}\u0000${item.frc}`;
+      if (seenItemKeys.has(key)) {
+        continue;
+      }
+      seenItemKeys.add(key);
+      mergedItems.push({ ...item });
+    }
+    if (mergedItems.length >= MAX_ITEMS_COUNT) {
+      break;
+    }
+  }
+
+  return {
+    ok: true,
+    data: {
+      nomor_srr,
+      toko,
+      tanggal,
+      nilai,
+      items: mergedItems,
+    },
+    nomorList,
+    photoNumbers,
+  };
+}
