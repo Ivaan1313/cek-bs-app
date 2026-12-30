@@ -506,7 +506,7 @@ await test('api/baca-srr handler meneruskan 429 kuota habis, 502 non-JSON, dan 2
   try {
     // Kasus 429 kuota habis
     globalThis.fetch = async (url, opts) => {
-      assert.ok(String(url).includes('/v1beta/models/gemini-2.5-flash-lite:generateContent'));
+      assert.ok(String(url).includes('/v1beta/models/gemini-3.5-flash-lite:generateContent'));
       assert.equal(opts.headers['x-goog-api-key'], 'dummy-test-key');
       return { status: 429, ok: false, json: async () => ({}) };
     };

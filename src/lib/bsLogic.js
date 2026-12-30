@@ -385,7 +385,7 @@ export function validateSrrForm(form, existingList = [], excludeId = null) {
       toko,
       tanggal,
       nilai: Number.isFinite(nilai) ? nilai : 0,
-      catatan: String(form.catatan ?? '').trim() || null,
+      catatan: String(form.catatan ?? '').trim(),
       status,
       items: sanitizedItems,
     },
