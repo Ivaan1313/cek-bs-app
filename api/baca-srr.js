@@ -229,7 +229,7 @@ export default async function handler(req, res) {
     }
 
     return sendJson(res, 502, {
-      error: 'Layanan baca otomatis sedang bermasalah. Silakan isi manual.',
+      error: `Layanan baca otomatis bermasalah (${geminiResponse.status} ${errBody?.error?.status || ''}). Silakan isi manual.`,
     });
   }
 
