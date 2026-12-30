@@ -248,7 +248,9 @@ export default function SrrListTab({
                             </span>
                           </div>
                           <div className="srr-row-meta tabular">
-                            <span>{formatTanggalPendek(srr.tanggal)}</span>
+                            <span>Tanggal SRR: {formatTanggalPendek(srr.tanggal)}</span>
+                            <span>&middot;</span>
+                            <span>Tanggal Cek: {formatTanggalPendek(srr.tanggal_cek)}</span>
                             <span>&middot;</span>
                             <span>{itemCount} item</span>
                             {srr.foto_path ? (

@@ -79,6 +79,23 @@ export function getStartOfMonthString(date = new Date()) {
   return `${y}-${m}-01`;
 }
 
+export function isValidIsoDate(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
 export function formatTanggalPendek(isoDate) {
   if (!isoDate || typeof isoDate !== 'string') return '-';
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate.trim());
@@ -267,7 +284,8 @@ export function buildCsvReport(srrList = [], { startDate = '', endDate = '' } = 
   const header = [
     'Nomor SRR',
     'Toko',
-    'Tanggal',
+    'Tanggal SRR',
+    'Tanggal Cek',
     'Nilai (Rp)',
     'Status',
     'Jumlah Item',
@@ -284,6 +302,7 @@ export function buildCsvReport(srrList = [], { startDate = '', endDate = '' } = 
       srr.nomor_srr ?? '',
       srr.toko ?? '',
       srr.tanggal ?? '',
+      srr.tanggal_cek ?? '',
       Number(srr.nilai) || 0,
       getStatusLabel(srr.status),
       items.length,
@@ -296,6 +315,7 @@ export function buildCsvReport(srrList = [], { startDate = '', endDate = '' } = 
   rows.push(
     [
       'TOTAL',
+      '',
       '',
       '',
       summary.totalNilai,
@@ -348,6 +368,8 @@ export function validateSrrForm(form, existingList = [], excludeId = null) {
   const nomorSrr = String(form.nomor_srr ?? '').trim();
   const toko = String(form.toko ?? '').trim();
   const tanggal = String(form.tanggal ?? '').trim();
+  const rawTanggalCek = String(form.tanggal_cek ?? '').trim();
+  const tanggalCek = rawTanggalCek || getTodayDateString();
   const nilai = parseRupiahInput(form.nilai);
   const status = form.status === 'bermasalah' ? 'bermasalah' : 'sudah_dicek';
 
@@ -361,8 +383,12 @@ export function validateSrrForm(form, existingList = [], excludeId = null) {
     errors.toko = 'Nama toko wajib diisi.';
   }
 
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal)) {
-    errors.tanggal = 'Tanggal tidak valid.';
+  if (!isValidIsoDate(tanggal)) {
+    errors.tanggal = 'Tanggal SRR tidak valid.';
+  }
+
+  if (!isValidIsoDate(tanggalCek)) {
+    errors.tanggal_cek = 'Tanggal cek tidak valid.';
   }
 
   if (!Number.isFinite(nilai) || nilai < 0) {
@@ -384,6 +410,7 @@ export function validateSrrForm(form, existingList = [], excludeId = null) {
       nomor_srr: nomorSrr,
       toko,
       tanggal,
+      tanggal_cek: tanggalCek,
       nilai: Number.isFinite(nilai) ? nilai : 0,
       catatan: String(form.catatan ?? '').trim(),
       status,

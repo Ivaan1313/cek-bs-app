@@ -45,6 +45,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
   const [nomorSrr, setNomorSrr] = useState('');
   const [toko, setToko] = useState('');
   const [tanggal, setTanggal] = useState(getTodayDateString);
+  const [tanggalCek, setTanggalCek] = useState(getTodayDateString);
   const [nilai, setNilai] = useState('');
   const [catatan, setCatatan] = useState('');
   const [status, setStatus] = useState('sudah_dicek');
@@ -241,6 +242,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
     setNomorSrr('');
     setToko('');
     setTanggal(getTodayDateString());
+    setTanggalCek(getTodayDateString());
     setNilai('');
     setCatatan('');
     setStatus('sudah_dicek');
@@ -260,6 +262,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
         nomor_srr: nomorSrr,
         toko,
         tanggal,
+        tanggal_cek: tanggalCek,
         nilai,
         catatan,
         status,
@@ -507,26 +510,6 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
           </div>
 
           <div className="field">
-            <label htmlFor="input-tanggal" className="field-label">
-              Tanggal *
-            </label>
-            <input
-              id="input-tanggal"
-              type="date"
-              className="field-input tabular"
-              value={tanggal}
-              onChange={(e) => setTanggal(e.target.value)}
-              disabled={saving}
-              required
-            />
-            {fieldErrors.tanggal && (
-              <span className="field-error">{fieldErrors.tanggal}</span>
-            )}
-          </div>
-        </div>
-
-        <div className="form-row-2">
-          <div className="field">
             <label htmlFor="input-toko" className="field-label">
               Toko *
             </label>
@@ -549,36 +532,83 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
               <span className="field-error">{fieldErrors.toko}</span>
             )}
           </div>
+        </div>
 
+        <div className="form-row-2">
           <div className="field">
-            <label htmlFor="input-nilai" className="field-label">
-              Nilai (Rp)
+            <label htmlFor="input-tanggal" className="field-label">
+              Tanggal SRR *
             </label>
             <input
-              id="input-nilai"
-              type="text"
-              inputMode="numeric"
+              id="input-tanggal"
+              type="date"
               className="field-input tabular"
-              placeholder="0"
-              value={nilai}
+              value={tanggal}
               onChange={(e) => {
-                setNilai(e.target.value);
-                if (fieldErrors.nilai) {
-                  setFieldErrors((prev) => ({ ...prev, nilai: undefined }));
+                setTanggal(e.target.value);
+                if (fieldErrors.tanggal) {
+                  setFieldErrors((prev) => ({ ...prev, tanggal: undefined }));
+                }
+              }}
+              disabled={saving}
+              required
+            />
+            {fieldErrors.tanggal && (
+              <span className="field-error">{fieldErrors.tanggal}</span>
+            )}
+          </div>
+
+          <div className="field">
+            <label htmlFor="input-tanggal-cek" className="field-label">
+              Tanggal Cek
+            </label>
+            <input
+              id="input-tanggal-cek"
+              type="date"
+              className="field-input tabular"
+              value={tanggalCek}
+              onChange={(e) => {
+                setTanggalCek(e.target.value);
+                if (fieldErrors.tanggal_cek) {
+                  setFieldErrors((prev) => ({ ...prev, tanggal_cek: undefined }));
                 }
               }}
               disabled={saving}
             />
-            {fieldErrors.nilai ? (
-              <span className="field-error">{fieldErrors.nilai}</span>
-            ) : (
-              <span className="field-hint tabular">
-                {Number.isFinite(parsedNilai) && nilai.trim()
-                  ? formatRupiah(parsedNilai)
-                  : 'Rp 0'}
-              </span>
+            {fieldErrors.tanggal_cek && (
+              <span className="field-error">{fieldErrors.tanggal_cek}</span>
             )}
           </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="input-nilai" className="field-label">
+            Nilai (Rp)
+          </label>
+          <input
+            id="input-nilai"
+            type="text"
+            inputMode="numeric"
+            className="field-input tabular"
+            placeholder="0"
+            value={nilai}
+            onChange={(e) => {
+              setNilai(e.target.value);
+              if (fieldErrors.nilai) {
+                setFieldErrors((prev) => ({ ...prev, nilai: undefined }));
+              }
+            }}
+            disabled={saving}
+          />
+          {fieldErrors.nilai ? (
+            <span className="field-error">{fieldErrors.nilai}</span>
+          ) : (
+            <span className="field-hint tabular">
+              {Number.isFinite(parsedNilai) && nilai.trim()
+                ? formatRupiah(parsedNilai)
+                : 'Rp 0'}
+            </span>
+          )}
         </div>
 
         <div className="field">

@@ -4,6 +4,8 @@ import {
   formatRupiah,
   formatTanggalPendek,
   getItemsFromSrr,
+  getTodayDateString,
+  isValidIsoDate,
   parseRupiahInput,
   resolveItemKondisi,
 } from '../lib/bsLogic.js';
@@ -33,6 +35,7 @@ export default function SrrDetailModal({
   const [editing, setEditing] = useState(false);
   const [editToko, setEditToko] = useState(srr.toko || '');
   const [editTanggal, setEditTanggal] = useState(srr.tanggal || '');
+  const [editTanggalCek, setEditTanggalCek] = useState(srr.tanggal_cek || '');
   const [editNilai, setEditNilai] = useState(String(srr.nilai ?? 0));
   const [editCatatan, setEditCatatan] = useState(srr.catatan || '');
 
@@ -53,6 +56,7 @@ export default function SrrDetailModal({
   useEffect(() => {
     setEditToko(srr.toko || '');
     setEditTanggal(srr.tanggal || '');
+    setEditTanggalCek(srr.tanggal_cek || '');
     setEditNilai(String(srr.nilai ?? 0));
     setEditCatatan(srr.catatan || '');
   }, [srr]);
@@ -123,14 +127,20 @@ export default function SrrDetailModal({
     event.preventDefault();
     setErrorMsg('');
     const cleanToko = editToko.trim();
+    const cleanTanggal = editTanggal.trim();
+    const cleanTanggalCek = editTanggalCek.trim() || getTodayDateString();
     const parsedNilai = parseRupiahInput(editNilai);
 
     if (!cleanToko) {
       setErrorMsg('Nama toko wajib diisi.');
       return;
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(editTanggal)) {
-      setErrorMsg('Tanggal tidak valid.');
+    if (!isValidIsoDate(cleanTanggal)) {
+      setErrorMsg('Tanggal SRR tidak valid.');
+      return;
+    }
+    if (!isValidIsoDate(cleanTanggalCek)) {
+      setErrorMsg('Tanggal cek tidak valid.');
       return;
     }
     if (!Number.isFinite(parsedNilai) || parsedNilai < 0) {
@@ -142,7 +152,8 @@ export default function SrrDetailModal({
     try {
       const updated = await updateSrrRecord(srr.id, userId, {
         toko: cleanToko,
-        tanggal: editTanggal,
+        tanggal: cleanTanggal,
+        tanggal_cek: cleanTanggalCek,
         nilai: parsedNilai,
         catatan: editCatatan.trim() || null,
       });
@@ -351,15 +362,21 @@ export default function SrrDetailModal({
                     <div className="detail-kv-value">{srr.toko}</div>
                   </div>
                   <div className="detail-kv">
-                    <div className="detail-kv-label">Tanggal</div>
+                    <div className="detail-kv-label">Nilai BS</div>
+                    <div className="detail-kv-value tabular">
+                      {formatRupiah(srr.nilai)}
+                    </div>
+                  </div>
+                  <div className="detail-kv">
+                    <div className="detail-kv-label">Tanggal SRR</div>
                     <div className="detail-kv-value tabular">
                       {formatTanggalPendek(srr.tanggal)}
                     </div>
                   </div>
-                  <div className="detail-kv" style={{ gridColumn: 'span 2' }}>
-                    <div className="detail-kv-label">Nilai BS</div>
+                  <div className="detail-kv">
+                    <div className="detail-kv-label">Tanggal Cek</div>
                     <div className="detail-kv-value tabular">
-                      {formatRupiah(srr.nilai)}
+                      {formatTanggalPendek(srr.tanggal_cek)}
                     </div>
                   </div>
                 </div>
@@ -372,31 +389,17 @@ export default function SrrDetailModal({
               </div>
             ) : (
               <form className="form-grid" onSubmit={handleSaveEdit}>
-                <div className="field">
-                  <label htmlFor="edit-toko" className="field-label">
-                    Toko
-                  </label>
-                  <input
-                    id="edit-toko"
-                    type="text"
-                    className="field-input"
-                    value={editToko}
-                    onChange={(e) => setEditToko(e.target.value)}
-                    disabled={busy}
-                    required
-                  />
-                </div>
                 <div className="form-row-2">
                   <div className="field">
-                    <label htmlFor="edit-tanggal" className="field-label">
-                      Tanggal
+                    <label htmlFor="edit-toko" className="field-label">
+                      Toko
                     </label>
                     <input
-                      id="edit-tanggal"
-                      type="date"
-                      className="field-input tabular"
-                      value={editTanggal}
-                      onChange={(e) => setEditTanggal(e.target.value)}
+                      id="edit-toko"
+                      type="text"
+                      className="field-input"
+                      value={editToko}
+                      onChange={(e) => setEditToko(e.target.value)}
                       disabled={busy}
                       required
                     />
@@ -412,6 +415,35 @@ export default function SrrDetailModal({
                       className="field-input tabular"
                       value={editNilai}
                       onChange={(e) => setEditNilai(e.target.value)}
+                      disabled={busy}
+                    />
+                  </div>
+                </div>
+                <div className="form-row-2">
+                  <div className="field">
+                    <label htmlFor="edit-tanggal" className="field-label">
+                      Tanggal SRR
+                    </label>
+                    <input
+                      id="edit-tanggal"
+                      type="date"
+                      className="field-input tabular"
+                      value={editTanggal}
+                      onChange={(e) => setEditTanggal(e.target.value)}
+                      disabled={busy}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="edit-tanggal-cek" className="field-label">
+                      Tanggal Cek
+                    </label>
+                    <input
+                      id="edit-tanggal-cek"
+                      type="date"
+                      className="field-input tabular"
+                      value={editTanggalCek}
+                      onChange={(e) => setEditTanggalCek(e.target.value)}
                       disabled={busy}
                     />
                   </div>

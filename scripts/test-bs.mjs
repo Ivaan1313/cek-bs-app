@@ -5,6 +5,7 @@ import {
   filterSrrByDateRange,
   formatRupiah,
   formatTanggalPendek,
+  getTodayDateString,
   groupSrrByDate,
   isDuplicateNomorSrr,
   isSupabaseDuplicateSrrError,
@@ -49,6 +50,7 @@ const sampleSrr = [
     nomor_srr: 'SRR-2026-001',
     toko: 'Toko Makmur Jaya',
     tanggal: '2026-12-28',
+    tanggal_cek: '2026-12-30',
     nilai: 150000,
     catatan: 'Dus basah bagian bawah',
     status: 'sudah_dicek',
@@ -63,6 +65,7 @@ const sampleSrr = [
     nomor_srr: 'SRR-2026-002',
     toko: 'Warung Sumber Rezeki',
     tanggal: '2026-12-29',
+    tanggal_cek: '2026-12-29',
     nilai: 275500,
     catatan: null,
     status: 'bermasalah',
@@ -76,6 +79,7 @@ const sampleSrr = [
     nomor_srr: 'SRR-2026-003',
     toko: 'Minimarket Harapan',
     tanggal: '2026-11-15',
+    tanggal_cek: '2026-11-16',
     nilai: 80000,
     catatan: 'Expired bulan lalu',
     status: 'sudah_dicek',
@@ -180,18 +184,109 @@ test('validasi nomor SRR dobel dan error unique constraint Supabase', () => {
   assert.equal(dupValidation.errors.nomor_srr, 'Nomor SRR ini sudah ada');
 });
 
-test('buildCsvReport menghasilkan UTF-8 BOM dan delimiter titik koma Excel Indonesia', () => {
+test('validateSrrForm memvalidasi tanggal_cek (valid, kosong -> hari ini, format/tanggal tidak valid)', () => {
+  const today = getTodayDateString();
+
+  // tanggal_cek valid YYYY-MM-DD
+  const validRes = validateSrrForm(
+    {
+      nomor_srr: 'SRR-2026-101',
+      toko: 'Toko Cempaka',
+      tanggal: '2026-12-20',
+      tanggal_cek: '2026-12-30',
+      nilai: '100000',
+      status: 'sudah_dicek',
+      items: [],
+    },
+    sampleSrr
+  );
+  assert.equal(validRes.valid, true);
+  assert.equal(validRes.data.tanggal, '2026-12-20');
+  assert.equal(validRes.data.tanggal_cek, '2026-12-30');
+
+  // tanggal_cek kosong / tidak diisi -> pakai hari ini
+  const emptyRes = validateSrrForm(
+    {
+      nomor_srr: 'SRR-2026-102',
+      toko: 'Toko Melati',
+      tanggal: '2026-12-20',
+      tanggal_cek: '   ',
+      nilai: '0',
+      status: 'sudah_dicek',
+      items: [],
+    },
+    sampleSrr
+  );
+  assert.equal(emptyRes.valid, true);
+  assert.equal(emptyRes.data.tanggal_cek, today);
+
+  const omittedRes = validateSrrForm(
+    {
+      nomor_srr: 'SRR-2026-103',
+      toko: 'Toko Melati',
+      tanggal: '2026-12-20',
+      nilai: '0',
+      status: 'sudah_dicek',
+      items: [],
+    },
+    sampleSrr
+  );
+  assert.equal(omittedRes.valid, true);
+  assert.equal(omittedRes.data.tanggal_cek, today);
+
+  // format tanggal_cek salah
+  const badFormatRes = validateSrrForm(
+    {
+      nomor_srr: 'SRR-2026-104',
+      toko: 'Toko Melati',
+      tanggal: '2026-12-20',
+      tanggal_cek: '30/12/2026',
+      nilai: '0',
+      status: 'sudah_dicek',
+      items: [],
+    },
+    sampleSrr
+  );
+  assert.equal(badFormatRes.valid, false);
+  assert.ok(badFormatRes.errors.tanggal_cek);
+
+  // tanggal kalender tidak valid (30 Feb)
+  const badCalendarRes = validateSrrForm(
+    {
+      nomor_srr: 'SRR-2026-105',
+      toko: 'Toko Melati',
+      tanggal: '2026-12-20',
+      tanggal_cek: '2026-02-30',
+      nilai: '0',
+      status: 'sudah_dicek',
+      items: [],
+    },
+    sampleSrr
+  );
+  assert.equal(badCalendarRes.valid, false);
+  assert.ok(badCalendarRes.errors.tanggal_cek);
+});
+
+test('buildCsvReport menghasilkan UTF-8 BOM, kolom Tanggal SRR & Tanggal Cek, dan delimiter titik koma Excel Indonesia', () => {
   const csv = buildCsvReport(sampleSrr, {
     startDate: '2026-12-01',
     endDate: '2026-12-31',
   });
   assert.equal(csv.startsWith('\uFEFF'), true);
-  assert.ok(csv.includes('Nomor SRR;Toko;Tanggal;Nilai (Rp);Status;Jumlah Item;Daftar Item & Kondisi;Catatan'));
-  assert.ok(csv.includes('SRR-2026-001;Toko Makmur Jaya;2026-12-28;150000;Sudah Dicek;2;'));
-  assert.ok(csv.includes('TOTAL;;;425500;2 SRR (1 Bermasalah);3;;'));
+  assert.ok(
+    csv.includes(
+      'Nomor SRR;Toko;Tanggal SRR;Tanggal Cek;Nilai (Rp);Status;Jumlah Item;Daftar Item & Kondisi;Catatan'
+    )
+  );
+  assert.ok(
+    csv.includes(
+      'SRR-2026-001;Toko Makmur Jaya;2026-12-28;2026-12-30;150000;Sudah Dicek;2;'
+    )
+  );
+  assert.ok(csv.includes('TOTAL;;;;425500;2 SRR (1 Bermasalah);3;;'));
 });
 
-test('generateReportPdfBytes menghasilkan dokumen PDF 1.4 valid berisi tabel dan total', () => {
+test('generateReportPdfBytes menghasilkan dokumen PDF 1.4 valid berisi tabel Tanggal SRR, Tanggal Cek, dan total', () => {
   const bytes = generateReportPdfBytes(sampleSrr, {
     startDate: '2026-12-01',
     endDate: '2026-12-31',
@@ -202,6 +297,9 @@ test('generateReportPdfBytes menghasilkan dokumen PDF 1.4 valid berisi tabel dan
   const text = new TextDecoder('latin1').decode(bytes);
   assert.ok(text.startsWith('%PDF-1.4\n'));
   assert.ok(text.includes('LAPORAN CEK BS \\(BAD STOCK\\)'));
+  assert.ok(text.includes('Tanggal SRR'));
+  assert.ok(text.includes('Tanggal Cek'));
+  assert.ok(text.includes('30 Des 2026'));
   assert.ok(text.includes('SRR-2026-001'));
   assert.ok(text.includes('Rp 425.500'));
   assert.ok(text.includes('xref'));
@@ -349,6 +447,7 @@ await test('mergeScannedDataIntoForm hanya menimpa field tidak kosong dan memeta
     nomorSrr: 'MANUAL-001',
     toko: 'Toko Manual',
     tanggal: '2026-12-30',
+    tanggalCek: '2026-12-30',
     nilai: '50000',
     items: [
       {
@@ -372,14 +471,14 @@ await test('mergeScannedDataIntoForm hanya menimpa field tidak kosong dan memeta
   assert.equal(emptyMerge.empty, true);
   assert.deepEqual(emptyMerge.nextForm, existingForm);
 
-  // Hasil parsial hanya menimpa field yang tidak kosong
+  // Hasil parsial hanya menimpa field yang tidak kosong dan tidak menyentuh tanggalCek
   let idSeq = 10;
   const partialMerge = mergeScannedDataIntoForm(
     existingForm,
     {
       nomor_srr: 'SRR-SCAN-01',
       toko: '',
-      tanggal: '',
+      tanggal: '2026-12-21',
       nilai: 0,
       items: [{ nama: 'Susu UHT', kode: 'UHT-1', pkg: 2, frc: 4, kondisi: 'Kemasan sobek' }],
     },
@@ -388,7 +487,9 @@ await test('mergeScannedDataIntoForm hanya menimpa field tidak kosong dan memeta
   assert.equal(partialMerge.empty, false);
   assert.equal(partialMerge.nextForm.nomorSrr, 'SRR-SCAN-01');
   assert.equal(partialMerge.nextForm.toko, 'Toko Manual');
-  assert.equal(partialMerge.nextForm.tanggal, '2026-12-30');
+  assert.equal(partialMerge.nextForm.tanggal, '2026-12-21');
+  assert.equal(partialMerge.nextForm.tanggalCek, '2026-12-30');
+  assert.equal(partialMerge.appliedFields.includes('tanggal_cek'), false);
   assert.equal(partialMerge.nextForm.nilai, '50000');
   assert.equal(partialMerge.nextForm.items.length, 1);
   assert.equal(partialMerge.nextForm.items[0].nama, 'Susu UHT');

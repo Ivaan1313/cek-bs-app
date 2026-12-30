@@ -19,14 +19,17 @@ const MARGIN_BOTTOM = 32;
 const CONTENT_W = PAGE_W - MARGIN_X * 2; // 786 pt
 
 const COLUMNS = [
-  { key: 'no', label: 'No', width: 28, align: 'center' },
-  { key: 'nomor', label: 'Nomor SRR', width: 96, align: 'left' },
-  { key: 'toko', label: 'Toko', width: 120, align: 'left' },
-  { key: 'tanggal', label: 'Tanggal', width: 68, align: 'left' },
-  { key: 'status', label: 'Status', width: 76, align: 'left' },
-  { key: 'items', label: 'Item & Kondisi', width: 292, align: 'left' },
-  { key: 'nilai', label: 'Nilai (Rp)', width: 106, align: 'right' },
+  { key: 'no', label: 'No', width: 26, align: 'center' },
+  { key: 'nomor', label: 'Nomor SRR', width: 90, align: 'left' },
+  { key: 'toko', label: 'Toko', width: 108, align: 'left' },
+  { key: 'tanggal', label: 'Tanggal SRR', width: 66, align: 'left' },
+  { key: 'tanggal_cek', label: 'Tanggal Cek', width: 66, align: 'left' },
+  { key: 'status', label: 'Status', width: 72, align: 'left' },
+  { key: 'items', label: 'Item & Kondisi', width: 256, align: 'left' },
+  { key: 'nilai', label: 'Nilai (Rp)', width: 102, align: 'right' },
 ];
+
+const COL_WIDTH = Object.fromEntries(COLUMNS.map((c) => [c.key, c.width]));
 
 function sanitizePdfText(raw) {
   return String(raw ?? '')
@@ -467,7 +470,7 @@ export function generateReportPdfBytes(
         for (const item of items) {
           const wrapped = wrapText(
             `- ${formatItemText(item)}`,
-            COLUMNS[5].width - 10,
+            COL_WIDTH.items - 10,
             fontSize
           );
           itemLines.push(...wrapped);
@@ -476,7 +479,7 @@ export function generateReportPdfBytes(
       if (srr.catatan) {
         const noteWrapped = wrapText(
           `Catatan: ${srr.catatan}`,
-          COLUMNS[5].width - 10,
+          COL_WIDTH.items - 10,
           fontSize
         );
         itemLines.push(...noteWrapped);
@@ -484,9 +487,10 @@ export function generateReportPdfBytes(
 
       const cellLines = {
         no: [String(index + 1)],
-        nomor: wrapText(srr.nomor_srr || '-', COLUMNS[1].width - 10, fontSize, true),
-        toko: wrapText(srr.toko || '-', COLUMNS[2].width - 10, fontSize),
+        nomor: wrapText(srr.nomor_srr || '-', COL_WIDTH.nomor - 10, fontSize, true),
+        toko: wrapText(srr.toko || '-', COL_WIDTH.toko - 10, fontSize),
         tanggal: [formatTanggalPendek(srr.tanggal)],
+        tanggal_cek: [formatTanggalPendek(srr.tanggal_cek)],
         status: [getStatusLabel(srr.status)],
         items: itemLines,
         nilai: [formatRupiah(srr.nilai)],
@@ -568,7 +572,7 @@ export function generateReportPdfBytes(
     })
   );
 
-  const leftTotalWidth = COLUMNS.slice(0, 6).reduce((s, c) => s + c.width, 0);
+  const leftTotalWidth = COLUMNS.slice(0, -1).reduce((s, c) => s + c.width, 0);
   ops.push(
     pdfTextOp({
       x: MARGIN_X + 8,
@@ -583,7 +587,7 @@ export function generateReportPdfBytes(
     pdfAlignedTextOp({
       x: MARGIN_X + leftTotalWidth + 5,
       y: totalBottom + 8,
-      width: COLUMNS[6].width - 10,
+      width: COL_WIDTH.nilai - 10,
       text: formatRupiah(summary.totalNilai),
       align: 'right',
       font: 'F2',

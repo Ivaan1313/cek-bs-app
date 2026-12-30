@@ -1,5 +1,9 @@
 import { createClient } from '@supabase/supabase-js';
-import { generateUuid, isSupabaseDuplicateSrrError } from './bsLogic.js';
+import {
+  generateUuid,
+  getTodayDateString,
+  isSupabaseDuplicateSrrError,
+} from './bsLogic.js';
 
 export const STORAGE_BUCKET = 'bs-bukti';
 
@@ -51,7 +55,7 @@ export async function fetchSrrWithItems(userId) {
   const { data, error } = await supabase
     .from('bs_srr')
     .select(
-      'id, user_id, nomor_srr, toko, tanggal, nilai, catatan, status, foto_path, created_at, updated_at, bs_items(id, user_id, srr_id, nama, kode, pkg, frc, kondisi, created_at)'
+      'id, user_id, nomor_srr, toko, tanggal, tanggal_cek, nilai, catatan, status, foto_path, created_at, updated_at, bs_items(id, user_id, srr_id, nama, kode, pkg, frc, kondisi, created_at)'
     )
     .eq('user_id', userId)
     .order('tanggal', { ascending: false })
@@ -111,13 +115,14 @@ export async function insertSrrAndItems({ userId, srrData, items = [], fotoPath 
       nomor_srr: srrData.nomor_srr,
       toko: srrData.toko,
       tanggal: srrData.tanggal,
+      tanggal_cek: srrData.tanggal_cek || getTodayDateString(),
       nilai: srrData.nilai,
       catatan: srrData.catatan,
       status: srrData.status,
       foto_path: fotoPath,
     })
     .select(
-      'id, user_id, nomor_srr, toko, tanggal, nilai, catatan, status, foto_path, created_at, updated_at'
+      'id, user_id, nomor_srr, toko, tanggal, tanggal_cek, nilai, catatan, status, foto_path, created_at, updated_at'
     )
     .single();
 
@@ -166,7 +171,7 @@ export async function updateSrrRecord(srrId, userId, patch) {
     .eq('id', srrId)
     .eq('user_id', userId)
     .select(
-      'id, user_id, nomor_srr, toko, tanggal, nilai, catatan, status, foto_path, created_at, updated_at'
+      'id, user_id, nomor_srr, toko, tanggal, tanggal_cek, nilai, catatan, status, foto_path, created_at, updated_at'
     )
     .single();
 

@@ -227,7 +227,8 @@ export default function ReportTab({ srrList, onShowToast }) {
                     <tr>
                       <th>Nomor SRR</th>
                       <th>Toko</th>
-                      <th>Tanggal</th>
+                      <th>Tanggal SRR</th>
+                      <th>Tanggal Cek</th>
                       <th>Status</th>
                       <th>Item &amp; Kondisi</th>
                       <th className="num">Nilai</th>
@@ -242,6 +243,9 @@ export default function ReportTab({ srrList, onShowToast }) {
                           <td>{srr.toko}</td>
                           <td className="tabular">
                             {formatTanggalPendek(srr.tanggal)}
+                          </td>
+                          <td className="tabular">
+                            {formatTanggalPendek(srr.tanggal_cek)}
                           </td>
                           <td>
                             <span className={`status-pill ${srr.status}`}>
