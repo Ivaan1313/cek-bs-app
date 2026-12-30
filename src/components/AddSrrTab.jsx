@@ -7,14 +7,15 @@ import {
   parseRupiahInput,
   validateSrrForm,
 } from '../lib/bsLogic.js';
-import { compressImageToJpeg, formatFileSize } from '../lib/imageCompress.js';
+import { blobToBase64, compressImageToJpeg, formatFileSize } from '../lib/imageCompress.js';
+import { mergeScannedDataIntoForm } from '../lib/srrOcr.js';
 import {
   insertSrrAndItems,
   mapSupabaseError,
   removeBuktiPhoto,
   uploadBuktiPhoto,
 } from '../lib/supabase.js';
-import { CameraIcon, GalleryIcon, TrashIcon } from './Icons.jsx';
+import { CameraIcon, GalleryIcon, ScanDocIcon, TrashIcon } from './Icons.jsx';
 
 function createEmptyItem(id) {
   return {
@@ -32,10 +33,14 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
   const nextItemIdRef = useRef(2);
   const cameraInputRef = useRef(null);
   const galleryInputRef = useRef(null);
+  const scanAbortRef = useRef(null);
 
   const [photo, setPhoto] = useState(null); // { blob, width, height, sizeBytes, previewUrl }
   const [compressing, setCompressing] = useState(false);
   const [photoError, setPhotoError] = useState('');
+  const [readingPhoto, setReadingPhoto] = useState(false);
+  const [scanStatus, setScanStatus] = useState('idle'); // 'idle' | 'success' | 'empty' | 'error'
+  const [scanMessage, setScanMessage] = useState('');
 
   const [nomorSrr, setNomorSrr] = useState('');
   const [toko, setToko] = useState('');
@@ -58,7 +63,22 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
     };
   }, [photo]);
 
+  useEffect(() => {
+    return () => {
+      scanAbortRef.current?.abort();
+    };
+  }, []);
+
+  const resetScanState = () => {
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    setReadingPhoto(false);
+    setScanStatus('idle');
+    setScanMessage('');
+  };
+
   const clearPhoto = () => {
+    resetScanState();
     setPhoto(null);
     setPhotoError('');
     setUploadFailed(false);
@@ -71,6 +91,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
     event.target.value = '';
     if (!file) return;
 
+    resetScanState();
     setPhotoError('');
     setUploadFailed(false);
     setCompressing(true);
@@ -84,6 +105,108 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
       setPhotoError(err?.message || 'Gagal memproses foto. Coba pilih foto lain.');
     } finally {
       setCompressing(false);
+    }
+  };
+
+  const handleAutoReadPhoto = async () => {
+    if (!photo?.blob || readingPhoto || saving || compressing) return;
+
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
+    setReadingPhoto(true);
+    setScanStatus('idle');
+    setScanMessage('');
+
+    try {
+      const imageBase64 = await blobToBase64(photo.blob);
+      const mimeType = photo.blob.type || 'image/jpeg';
+
+      const response = await fetch('/api/baca-srr', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          image_base64: imageBase64,
+          mime_type: mimeType,
+        }),
+        signal: controller.signal,
+      });
+
+      const payload = await response.json().catch(() => null);
+
+      if (!response.ok) {
+        const errMsg =
+          (typeof payload?.error === 'string' && payload.error.trim()) ||
+          'Gagal membaca foto otomatis. Silakan isi manual.';
+        setScanStatus('error');
+        setScanMessage(errMsg);
+        return;
+      }
+
+      const merged = mergeScannedDataIntoForm(
+        {
+          nomorSrr,
+          toko,
+          tanggal,
+          nilai,
+          items,
+        },
+        payload,
+        () => {
+          const id = nextItemIdRef.current;
+          nextItemIdRef.current += 1;
+          return id;
+        }
+      );
+
+      if (merged.empty) {
+        setScanStatus('empty');
+        setScanMessage(
+          'Foto tidak terbaca atau bukan dokumen SRR. Isian Anda tidak diubah, silakan isi manual.'
+        );
+        return;
+      }
+
+      if (merged.appliedFields.includes('nomor_srr')) {
+        setNomorSrr(merged.nextForm.nomorSrr);
+      }
+      if (merged.appliedFields.includes('toko')) {
+        setToko(merged.nextForm.toko);
+      }
+      if (merged.appliedFields.includes('tanggal')) {
+        setTanggal(merged.nextForm.tanggal);
+      }
+      if (merged.appliedFields.includes('nilai')) {
+        setNilai(merged.nextForm.nilai);
+      }
+      if (merged.appliedFields.includes('items')) {
+        setItems(merged.nextForm.items);
+      }
+
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        for (const field of merged.appliedFields) {
+          delete next[field];
+        }
+        return next;
+      });
+      setSubmitError('');
+      setScanStatus('success');
+      setScanMessage('Terbaca, periksa lagi sebelum simpan');
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      setScanStatus('error');
+      setScanMessage(
+        'Tidak dapat terhubung ke layanan baca otomatis. Periksa koneksi atau isi manual.'
+      );
+    } finally {
+      if (scanAbortRef.current === controller) {
+        scanAbortRef.current = null;
+        setReadingPhoto(false);
+      }
     }
   };
 
@@ -228,7 +351,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
           capture="environment"
           className="sr-only"
           onChange={handlePhotoSelect}
-          disabled={saving || compressing}
+          disabled={saving || compressing || readingPhoto}
         />
         <input
           ref={galleryInputRef}
@@ -236,7 +359,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
           accept="image/*"
           className="sr-only"
           onChange={handlePhotoSelect}
-          disabled={saving || compressing}
+          disabled={saving || compressing || readingPhoto}
         />
 
         {!photo ? (
@@ -261,49 +384,86 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
             </button>
           </div>
         ) : (
-          <div className="photo-preview-card">
-            <img
-              src={photo.previewUrl}
-              alt="Pratinjau foto bukti SRR"
-              className="photo-preview-img"
-              width={photo.width}
-              height={photo.height}
-            />
-            <div className="photo-preview-bar">
-              <span className="photo-meta tabular">
-                JPEG {photo.width}x{photo.height} px ({formatFileSize(photo.sizeBytes)})
-              </span>
-              <div className="photo-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => cameraInputRef.current?.click()}
-                  disabled={saving || compressing}
-                >
-                  <CameraIcon size={17} />
-                  Ganti Kamera
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => galleryInputRef.current?.click()}
-                  disabled={saving || compressing}
-                >
-                  <GalleryIcon size={17} />
-                  Galeri
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger-outline"
-                  onClick={clearPhoto}
-                  disabled={saving}
-                >
-                  <TrashIcon size={17} />
-                  Hapus
-                </button>
+          <>
+            <div className="photo-preview-card">
+              <img
+                src={photo.previewUrl}
+                alt="Pratinjau foto bukti SRR"
+                className="photo-preview-img"
+                width={photo.width}
+                height={photo.height}
+              />
+              <div className="photo-preview-bar">
+                <span className="photo-meta tabular">
+                  JPEG {photo.width}x{photo.height} px ({formatFileSize(photo.sizeBytes)})
+                </span>
+                <div className="photo-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => cameraInputRef.current?.click()}
+                    disabled={saving || compressing || readingPhoto}
+                  >
+                    <CameraIcon size={17} />
+                    Ganti Kamera
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => galleryInputRef.current?.click()}
+                    disabled={saving || compressing || readingPhoto}
+                  >
+                    <GalleryIcon size={17} />
+                    Galeri
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger-outline"
+                    onClick={clearPhoto}
+                    disabled={saving || readingPhoto}
+                  >
+                    <TrashIcon size={17} />
+                    Hapus
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
+
+            <button
+              type="button"
+              className="btn btn-primary btn-block btn-scan-srr"
+              onClick={handleAutoReadPhoto}
+              disabled={readingPhoto || saving || compressing}
+            >
+              {readingPhoto ? (
+                <>
+                  <span className="btn-spinner" aria-hidden="true" />
+                  Sedang membaca foto...
+                </>
+              ) : (
+                <>
+                  <ScanDocIcon size={20} />
+                  Baca Otomatis dari Foto
+                </>
+              )}
+            </button>
+
+            {scanStatus === 'success' && scanMessage && (
+              <div className="alert alert-ok" role="status">
+                {scanMessage}
+              </div>
+            )}
+            {scanStatus === 'empty' && scanMessage && (
+              <div className="alert alert-warn" role="status">
+                {scanMessage}
+              </div>
+            )}
+            {scanStatus === 'error' && scanMessage && (
+              <div className="alert alert-error" role="alert">
+                {scanMessage}
+              </div>
+            )}
+          </>
         )}
 
         {photoError && (
@@ -665,7 +825,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
         type="submit"
         className="btn btn-primary btn-block"
         style={{ minHeight: '52px', fontSize: '15px' }}
-        disabled={saving || compressing}
+        disabled={saving || compressing || readingPhoto}
       >
         {saving ? 'Menyimpan SRR...' : 'Simpan SRR'}
       </button>

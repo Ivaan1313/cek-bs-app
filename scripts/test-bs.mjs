@@ -14,12 +14,26 @@ import {
   validateSrrForm,
 } from '../src/lib/bsLogic.js';
 import { generateReportPdfBytes } from '../src/lib/pdfGenerator.js';
+import {
+  MAX_IMAGE_PAYLOAD_BYTES,
+  MAX_ITEMS_COUNT,
+  extractJsonObjectFromText,
+  isSrrScanResultEmpty,
+  mapScannedKondisiToForm,
+  mergeScannedDataIntoForm,
+  normalizeIsoDate,
+  normalizeNonNegativeNumber,
+  normalizeSrrScanResult,
+  parseGeminiSrrResponse,
+  validateScanRequestPayload,
+} from '../src/lib/srrOcr.js';
+import bacaSrrHandler from '../api/baca-srr.js';
 
 let passed = 0;
 
-function test(name, fn) {
+async function test(name, fn) {
   try {
-    fn();
+    await fn();
     passed += 1;
     console.log(`PASS: ${name}`);
   } catch (err) {
@@ -198,6 +212,379 @@ test('generateReportPdfBytes menghasilkan dokumen PDF 1.4 valid berisi tabel dan
   assert.ok(xrefMatch);
   const obj1Offset = Number(xrefMatch[1]);
   assert.equal(text.slice(obj1Offset, obj1Offset + 7), '1 0 obj');
+});
+
+await test('extractJsonObjectFromText mengurai JSON langsung, markdown fence, teks campuran, dan menolak non-JSON', () => {
+  const direct = extractJsonObjectFromText('{"nomor_srr":"SRR-1","nilai":1000}');
+  assert.equal(direct.ok, true);
+  assert.equal(direct.value.nomor_srr, 'SRR-1');
+
+  const fenced = extractJsonObjectFromText(
+    'Berikut hasil pembacaan dokumen:\n```json\n{"nomor_srr":"SRR-2","toko":"Toko A"}\n```\nSemoga membantu.'
+  );
+  assert.equal(fenced.ok, true);
+  assert.equal(fenced.value.nomor_srr, 'SRR-2');
+
+  const mixed = extractJsonObjectFromText(
+    'Hasil OCR: {"nomor_srr":"SRR-3","toko":"Toko {B}","items":[]} selesai.'
+  );
+  assert.equal(mixed.ok, true);
+  assert.equal(mixed.value.toko, 'Toko {B}');
+
+  const nonJson = extractJsonObjectFromText('Maaf, foto terlalu buram untuk dibaca.');
+  assert.equal(nonJson.ok, false);
+
+  const arrayOnly = extractJsonObjectFromText('[1, 2, 3]');
+  assert.equal(arrayOnly.ok, false);
+});
+
+await test('normalizeIsoDate dan normalizeNonNegativeNumber menormalisasi tanggal dan angka', () => {
+  assert.equal(normalizeIsoDate('2026-12-30'), '2026-12-30');
+  assert.equal(normalizeIsoDate('  2024-02-29  '), '2024-02-29');
+  assert.equal(normalizeIsoDate('2026-02-29'), '');
+  assert.equal(normalizeIsoDate('2026-13-01'), '');
+  assert.equal(normalizeIsoDate('30/12/2026'), '');
+  assert.equal(normalizeIsoDate(null), '');
+
+  assert.equal(normalizeNonNegativeNumber(150000), 150000);
+  assert.equal(normalizeNonNegativeNumber('Rp 150.000'), 150000);
+  assert.equal(normalizeNonNegativeNumber('1.250.000,50'), 1250000.5);
+  assert.equal(normalizeNonNegativeNumber('150,000'), 150000);
+  assert.equal(normalizeNonNegativeNumber(-500), 0);
+  assert.equal(normalizeNonNegativeNumber('bukan-angka'), 0);
+  assert.equal(normalizeNonNegativeNumber('4.8', { integer: true }), 4);
+  assert.equal(normalizeNonNegativeNumber(-3, { integer: true }), 0);
+});
+
+await test('normalizeSrrScanResult membatasi panjang string, jumlah item maks 100, dan membuang item kosong', () => {
+  const manyItems = Array.from({ length: 130 }, (_, idx) => ({
+    nama: `  Produk ${idx + 1} ${'X'.repeat(200)} `,
+    kode: `  SKU-${idx + 1}-${'K'.repeat(80)} `,
+    pkg: idx === 0 ? -5 : '2',
+    frc: idx === 0 ? '3.9' : -1,
+    kondisi: '  Bocor  ',
+  }));
+  manyItems.unshift({ nama: '  ', kode: '', pkg: 0, frc: 0, kondisi: '' });
+
+  const normalized = normalizeSrrScanResult({
+    nomor_srr: `  SRR-999 ${'A'.repeat(120)} `,
+    toko: `  Toko   Maju   ${'B'.repeat(150)} `,
+    tanggal: '2026-02-30',
+    nilai: '-9999',
+    items: manyItems,
+  });
+
+  assert.ok(normalized.nomor_srr.length <= 80);
+  assert.ok(normalized.toko.length <= 120);
+  assert.equal(normalized.tanggal, '');
+  assert.equal(normalized.nilai, 0);
+  assert.equal(normalized.items.length, MAX_ITEMS_COUNT);
+  assert.equal(normalized.items[0].pkg, 0);
+  assert.equal(normalized.items[0].frc, 3);
+  assert.equal(normalized.items[0].kondisi, 'Bocor');
+  assert.ok(normalized.items[0].nama.length <= 150);
+  assert.ok(normalized.items[0].kode.length <= 60);
+});
+
+await test('parseGeminiSrrResponse dan isSrrScanResultEmpty menangani respons valid dan kosong', () => {
+  const okRes = parseGeminiSrrResponse({
+    candidates: [
+      {
+        content: {
+          parts: [
+            {
+              text: '```json\n{"nomor_srr":"SRR-77","toko":"Toko Berkah","tanggal":"2026-12-25","nilai":"Rp 250.000","items":[{"nama":"Kopi Sachet","kode":"KP-1","pkg":1,"frc":5,"kondisi":"Sobek"}]}\n```',
+            },
+          ],
+        },
+      },
+    ],
+  });
+
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.data.nomor_srr, 'SRR-77');
+  assert.equal(okRes.data.toko, 'Toko Berkah');
+  assert.equal(okRes.data.tanggal, '2026-12-25');
+  assert.equal(okRes.data.nilai, 250000);
+  assert.equal(okRes.data.items.length, 1);
+  assert.equal(isSrrScanResultEmpty(okRes.data), false);
+
+  const emptyRes = parseGeminiSrrResponse({
+    candidates: [
+      {
+        content: {
+          parts: [
+            {
+              text: '{"nomor_srr":"","toko":"","tanggal":"","nilai":0,"items":[]}',
+            },
+          ],
+        },
+      },
+    ],
+  });
+  assert.equal(emptyRes.ok, true);
+  assert.equal(isSrrScanResultEmpty(emptyRes.data), true);
+
+  const invalidRes = parseGeminiSrrResponse({
+    candidates: [{ content: { parts: [{ text: 'Bukan JSON sama sekali' }] } }],
+  });
+  assert.equal(invalidRes.ok, false);
+});
+
+await test('mergeScannedDataIntoForm hanya menimpa field tidak kosong dan memetakan kondisi item', () => {
+  assert.deepEqual(mapScannedKondisiToForm('kedaluwarsa'), {
+    kondisiPreset: 'Kedaluwarsa',
+    kondisiCustom: '',
+  });
+  assert.deepEqual(mapScannedKondisiToForm('Expired'), {
+    kondisiPreset: 'Kedaluwarsa',
+    kondisiCustom: '',
+  });
+  assert.deepEqual(mapScannedKondisiToForm('Kemasan sobek'), {
+    kondisiPreset: 'Lainnya',
+    kondisiCustom: 'Kemasan sobek',
+  });
+
+  const existingForm = {
+    nomorSrr: 'MANUAL-001',
+    toko: 'Toko Manual',
+    tanggal: '2026-12-30',
+    nilai: '50000',
+    items: [
+      {
+        localId: 1,
+        nama: 'Item Manual',
+        kode: 'M-1',
+        pkg: '1',
+        frc: '0',
+        kondisiPreset: 'Rusak',
+        kondisiCustom: '',
+      },
+    ],
+  };
+
+  // Hasil kosong tidak boleh menimpa isian user
+  const emptyMerge = mergeScannedDataIntoForm(
+    existingForm,
+    { nomor_srr: '', toko: '', tanggal: '', nilai: 0, items: [] },
+    () => 99
+  );
+  assert.equal(emptyMerge.empty, true);
+  assert.deepEqual(emptyMerge.nextForm, existingForm);
+
+  // Hasil parsial hanya menimpa field yang tidak kosong
+  let idSeq = 10;
+  const partialMerge = mergeScannedDataIntoForm(
+    existingForm,
+    {
+      nomor_srr: 'SRR-SCAN-01',
+      toko: '',
+      tanggal: '',
+      nilai: 0,
+      items: [{ nama: 'Susu UHT', kode: 'UHT-1', pkg: 2, frc: 4, kondisi: 'Kemasan sobek' }],
+    },
+    () => idSeq++
+  );
+  assert.equal(partialMerge.empty, false);
+  assert.equal(partialMerge.nextForm.nomorSrr, 'SRR-SCAN-01');
+  assert.equal(partialMerge.nextForm.toko, 'Toko Manual');
+  assert.equal(partialMerge.nextForm.tanggal, '2026-12-30');
+  assert.equal(partialMerge.nextForm.nilai, '50000');
+  assert.equal(partialMerge.nextForm.items.length, 1);
+  assert.equal(partialMerge.nextForm.items[0].nama, 'Susu UHT');
+  assert.equal(partialMerge.nextForm.items[0].pkg, '2');
+  assert.equal(partialMerge.nextForm.items[0].frc, '4');
+  assert.equal(partialMerge.nextForm.items[0].kondisiPreset, 'Lainnya');
+  assert.equal(partialMerge.nextForm.items[0].kondisiCustom, 'Kemasan sobek');
+});
+
+await test('validateScanRequestPayload memvalidasi mime_type, prefix data:, dan batas 4MB', () => {
+  const validB64 = Buffer.from('contoh-data-gambar-srr-valid').toString('base64');
+  const ok = validateScanRequestPayload({
+    image_base64: validB64,
+    mime_type: 'image/jpeg',
+  });
+  assert.equal(ok.ok, true);
+
+  const withPrefix = validateScanRequestPayload({
+    image_base64: `data:image/jpeg;base64,${validB64}`,
+    mime_type: 'image/jpeg',
+  });
+  assert.equal(withPrefix.ok, false);
+  assert.equal(withPrefix.status, 400);
+
+  const badMime = validateScanRequestPayload({
+    image_base64: validB64,
+    mime_type: 'application/pdf',
+  });
+  assert.equal(badMime.ok, false);
+  assert.equal(badMime.status, 400);
+
+  const tooBig = validateScanRequestPayload(
+    { image_base64: 'A'.repeat(100), mime_type: 'image/jpeg' },
+    { maxBytes: 50 }
+  );
+  assert.equal(tooBig.ok, false);
+  assert.equal(tooBig.status, 413);
+});
+
+function createMockRes() {
+  const headers = {};
+  let rawBody = '';
+  return {
+    statusCode: 200,
+    headers,
+    setHeader(k, v) {
+      headers[k.toLowerCase()] = v;
+    },
+    end(chunk = '') {
+      rawBody += String(chunk);
+    },
+    json() {
+      return JSON.parse(rawBody);
+    },
+  };
+}
+
+await test('api/baca-srr handler menolak non-POST (405), non-JSON (415), >4MB (413), dan key kosong (503)', async () => {
+  const validB64 = Buffer.from('fake-jpeg-bytes-for-srr-ocr-test').toString('base64');
+
+  // 405 Method Not Allowed
+  const res405 = createMockRes();
+  await bacaSrrHandler({ method: 'GET', headers: {} }, res405);
+  assert.equal(res405.statusCode, 405);
+
+  // 415 Unsupported Media Type
+  const res415 = createMockRes();
+  await bacaSrrHandler(
+    { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' },
+    res415
+  );
+  assert.equal(res415.statusCode, 415);
+
+  // 413 Payload Too Large via content-length
+  const res413 = createMockRes();
+  await bacaSrrHandler(
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': String(MAX_IMAGE_PAYLOAD_BYTES + 10),
+      },
+      body: { image_base64: validB64, mime_type: 'image/jpeg' },
+    },
+    res413
+  );
+  assert.equal(res413.statusCode, 413);
+
+  // 503 bila GEMINI_API_KEY tidak diset
+  const prevKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    const res503 = createMockRes();
+    await bacaSrrHandler(
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: { image_base64: validB64, mime_type: 'image/jpeg' },
+      },
+      res503
+    );
+    assert.equal(res503.statusCode, 503);
+    assert.equal(res503.json().error, 'fitur baca otomatis belum aktif');
+  } finally {
+    if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+await test('api/baca-srr handler meneruskan 429 kuota habis, 502 non-JSON, dan 200 hasil ternormalisasi', async () => {
+  const validB64 = Buffer.from('fake-jpeg-bytes-for-srr-ocr-test').toString('base64');
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = 'dummy-test-key';
+
+  try {
+    // Kasus 429 kuota habis
+    globalThis.fetch = async (url, opts) => {
+      assert.ok(String(url).includes('/v1beta/models/gemini-2.5-flash-lite:generateContent'));
+      assert.equal(opts.headers['x-goog-api-key'], 'dummy-test-key');
+      return { status: 429, ok: false, json: async () => ({}) };
+    };
+    const res429 = createMockRes();
+    await bacaSrrHandler(
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: { image_base64: validB64, mime_type: 'image/jpeg' },
+      },
+      res429
+    );
+    assert.equal(res429.statusCode, 429);
+    assert.equal(res429.json().error, 'kuota baca otomatis habis, isi manual saja');
+
+    // Kasus 502 respons non-JSON dari Gemini
+    globalThis.fetch = async () => ({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        candidates: [{ content: { parts: [{ text: 'Ini bukan JSON valid.' }] } }],
+      }),
+    });
+    const res502 = createMockRes();
+    await bacaSrrHandler(
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: { image_base64: validB64, mime_type: 'image/jpeg' },
+      },
+      res502
+    );
+    assert.equal(res502.statusCode, 502);
+    assert.ok(typeof res502.json().error === 'string' && res502.json().error.length > 0);
+
+    // Kasus 200 sukses dengan normalisasi
+    globalThis.fetch = async () => ({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: '{"nomor_srr":" SRR-2026-888 ","toko":" Toko Sejahtera ","tanggal":"2026-12-30","nilai":"Rp 325.000","items":[{"nama":"Teh Botol","kode":"TB-01","pkg":"2","frc":-1,"kondisi":"Bocor"}]}',
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    });
+    const res200 = createMockRes();
+    await bacaSrrHandler(
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: { image_base64: validB64, mime_type: 'image/jpeg' },
+      },
+      res200
+    );
+    assert.equal(res200.statusCode, 200);
+    assert.deepEqual(res200.json(), {
+      nomor_srr: 'SRR-2026-888',
+      toko: 'Toko Sejahtera',
+      tanggal: '2026-12-30',
+      nilai: 325000,
+      items: [{ nama: 'Teh Botol', kode: 'TB-01', pkg: 2, frc: 0, kondisi: 'Bocor' }],
+    });
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey !== undefined) {
+      process.env.GEMINI_API_KEY = prevKey;
+    } else {
+      delete process.env.GEMINI_API_KEY;
+    }
+  }
 });
 
 if (process.exitCode && process.exitCode !== 0) {

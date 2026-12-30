@@ -89,3 +89,31 @@ export function formatFileSize(bytes) {
   if (kb < 1024) return `${Math.round(kb)} KB`;
   return `${(kb / 1024).toFixed(2)} MB`;
 }
+
+export function blobToBase64(blob) {
+  if (!blob) {
+    return Promise.reject(new Error('Berkas gambar tidak ditemukan.'));
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      if (commaIdx === -1) {
+        reject(new Error('Gagal mengonversi foto ke base64.'));
+        return;
+      }
+      const base64 = result.slice(commaIdx + 1);
+      if (!base64) {
+        reject(new Error('Hasil konversi foto kosong.'));
+        return;
+      }
+      resolve(base64);
+    };
+    reader.onerror = () => {
+      reject(new Error('Gagal membaca berkas foto.'));
+    };
+    reader.readAsDataURL(blob);
+  });
+}

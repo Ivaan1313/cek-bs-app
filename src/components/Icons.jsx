@@ -259,3 +259,27 @@ export function LogoutIcon({ size = 18 }) {
     </svg>
   );
 }
+
+export function ScanDocIcon({ size = 20 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 7V5a1 1 0 0 1 1-1h3" />
+      <path d="M20 7V5a1 1 0 0 0-1-1h-3" />
+      <path d="M4 17v2a1 1 0 0 0 1 1h3" />
+      <path d="M20 17v2a1 1 0 0 1-1 1h-3" />
+      <line x1="3" y1="12" x2="21" y2="12" />
+      <line x1="8" y1="8.5" x2="16" y2="8.5" />
+      <line x1="8" y1="15.5" x2="13" y2="15.5" />
+    </svg>
+  );
+}
