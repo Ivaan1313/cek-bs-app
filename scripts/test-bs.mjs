@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
 import {
+  MAX_PHOTOS_PER_SRR,
   buildCsvReport,
+  buildPhotoPayload,
   filterAndSearchSrr,
   filterSrrByDateRange,
   formatRupiah,
   formatTanggalPendek,
+  getPhotoPathsFromSrr,
+  getRemovedPhotoPaths,
   getTodayDateString,
   groupSrrByDate,
   isDuplicateNomorSrr,
   isSupabaseDuplicateSrrError,
   normalizeNomorSrr,
+  normalizePhotoPaths,
   parseRupiahInput,
+  planPhotoAddition,
   summarizeSrr,
   validateSrrForm,
 } from '../src/lib/bsLogic.js';
@@ -686,6 +692,113 @@ await test('api/baca-srr handler meneruskan 429 kuota habis, 502 non-JSON, dan 2
       delete process.env.GEMINI_API_KEY;
     }
   }
+});
+
+await test('getPhotoPathsFromSrr menggabungkan foto_path lama dan foto_paths tanpa dobel', () => {
+  // Data lama hanya foto_path
+  assert.deepEqual(
+    getPhotoPathsFromSrr({ foto_path: 'u1/a.jpg' }),
+    ['u1/a.jpg']
+  );
+  assert.deepEqual(
+    getPhotoPathsFromSrr({ foto_path: 'u1/a.jpg', foto_paths: [] }),
+    ['u1/a.jpg']
+  );
+  assert.deepEqual(
+    getPhotoPathsFromSrr({ foto_path: 'u1/a.jpg', foto_paths: null }),
+    ['u1/a.jpg']
+  );
+
+  // Data baru dengan foto_path sama dengan elemen pertama foto_paths -> tidak dobel
+  assert.deepEqual(
+    getPhotoPathsFromSrr({
+      foto_path: 'u1/a.jpg',
+      foto_paths: ['u1/a.jpg', 'u1/b.jpg', 'u1/c.jpg'],
+    }),
+    ['u1/a.jpg', 'u1/b.jpg', 'u1/c.jpg']
+  );
+
+  // foto_path belum ada di foto_paths + ada duplikat & spasi kosong
+  assert.deepEqual(
+    getPhotoPathsFromSrr({
+      foto_path: ' u1/lama.jpg ',
+      foto_paths: ['u1/b.jpg', '', '  ', null, 'u1/lama.jpg', 'u1/b.jpg', 'u1/c.jpg'],
+    }),
+    ['u1/lama.jpg', 'u1/b.jpg', 'u1/c.jpg']
+  );
+
+  // Hanya foto_paths tanpa foto_path
+  assert.deepEqual(
+    getPhotoPathsFromSrr({
+      foto_path: null,
+      foto_paths: ['u1/x.jpg', 'u1/y.jpg'],
+    }),
+    ['u1/x.jpg', 'u1/y.jpg']
+  );
+
+  // Kosong / null
+  assert.deepEqual(getPhotoPathsFromSrr(null), []);
+  assert.deepEqual(getPhotoPathsFromSrr({ foto_path: null, foto_paths: [] }), []);
+});
+
+await test('buildPhotoPayload, normalizePhotoPaths, dan getRemovedPhotoPaths mengelola perubahan foto', () => {
+  assert.deepEqual(normalizePhotoPaths([' a.jpg ', '', null, 'a.jpg', 'b.jpg']), [
+    'a.jpg',
+    'b.jpg',
+  ]);
+
+  assert.deepEqual(buildPhotoPayload([]), {
+    foto_path: null,
+    foto_paths: [],
+  });
+  assert.deepEqual(buildPhotoPayload(['u1/1.jpg', 'u1/2.jpg', 'u1/1.jpg']), {
+    foto_path: 'u1/1.jpg',
+    foto_paths: ['u1/1.jpg', 'u1/2.jpg'],
+  });
+
+  assert.deepEqual(
+    getRemovedPhotoPaths(
+      ['u1/1.jpg', 'u1/2.jpg', 'u1/3.jpg'],
+      ['u1/1.jpg', 'u1/3.jpg', 'u1/4.jpg']
+    ),
+    ['u1/2.jpg']
+  );
+  assert.deepEqual(
+    getRemovedPhotoPaths(['u1/1.jpg', 'u1/2.jpg'], []),
+    ['u1/1.jpg', 'u1/2.jpg']
+  );
+});
+
+await test('planPhotoAddition menegakkan batas maksimal 10 foto per SRR', () => {
+  assert.equal(MAX_PHOTOS_PER_SRR, 10);
+
+  // Tambah 3 foto dari kosong
+  const p1 = planPhotoAddition(0, ['f1', 'f2', 'f3']);
+  assert.deepEqual(p1.accepted, ['f1', 'f2', 'f3']);
+  assert.equal(p1.skippedCount, 0);
+  assert.equal(p1.remainingSlots, 10);
+  assert.equal(p1.limitReached, false);
+
+  // Sudah ada 7 foto, pilih 6 foto dari galeri -> hanya 3 diterima, 3 dilewati
+  const p2 = planPhotoAddition(7, ['a', 'b', 'c', 'd', 'e', 'f']);
+  assert.deepEqual(p2.accepted, ['a', 'b', 'c']);
+  assert.equal(p2.skippedCount, 3);
+  assert.equal(p2.remainingSlots, 3);
+  assert.equal(p2.limitReached, true);
+
+  // Sudah penuh 10 foto -> 0 diterima
+  const p3 = planPhotoAddition(10, ['x', 'y']);
+  assert.deepEqual(p3.accepted, []);
+  assert.equal(p3.skippedCount, 2);
+  assert.equal(p3.remainingSlots, 0);
+  assert.equal(p3.limitReached, true);
+
+  // Pilih tepat 10 foto sekaligus dari galeri
+  const ten = Array.from({ length: 10 }, (_, i) => `foto-${i + 1}`);
+  const p4 = planPhotoAddition(0, ten);
+  assert.equal(p4.accepted.length, 10);
+  assert.equal(p4.skippedCount, 0);
+  assert.equal(p4.limitReached, true);
 });
 
 if (process.exitCode && process.exitCode !== 0) {

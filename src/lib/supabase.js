@@ -1,8 +1,11 @@
 import { createClient } from '@supabase/supabase-js';
 import {
+  buildPhotoPayload,
   generateUuid,
+  getPhotoPathsFromSrr,
   getTodayDateString,
   isSupabaseDuplicateSrrError,
+  normalizePhotoPaths,
 } from './bsLogic.js';
 
 export const STORAGE_BUCKET = 'bs-bukti';
@@ -55,7 +58,7 @@ export async function fetchSrrWithItems(userId) {
   const { data, error } = await supabase
     .from('bs_srr')
     .select(
-      'id, user_id, nomor_srr, toko, tanggal, tanggal_cek, nilai, catatan, status, foto_path, created_at, updated_at, bs_items(id, user_id, srr_id, nama, kode, pkg, frc, kondisi, created_at)'
+      'id, user_id, nomor_srr, toko, tanggal, tanggal_cek, nilai, catatan, status, foto_path, foto_paths, created_at, updated_at, bs_items(id, user_id, srr_id, nama, kode, pkg, frc, kondisi, created_at)'
     )
     .eq('user_id', userId)
     .order('tanggal', { ascending: false })
@@ -65,6 +68,7 @@ export async function fetchSrrWithItems(userId) {
   return (data || []).map((row) => ({
     ...row,
     nilai: Number(row.nilai) || 0,
+    foto_paths: Array.isArray(row.foto_paths) ? row.foto_paths : [],
     bs_items: Array.isArray(row.bs_items)
       ? [...row.bs_items].sort((a, b) =>
           String(a.created_at ?? '').localeCompare(String(b.created_at ?? ''))
@@ -87,13 +91,23 @@ export async function uploadBuktiPhoto(userId, jpegBlob) {
   return filePath;
 }
 
-export async function removeBuktiPhoto(fotoPath) {
-  if (!supabase || !fotoPath) return;
+export async function removeBuktiPhotos(fotoPaths) {
+  if (!supabase) return;
+  const list = Array.isArray(fotoPaths)
+    ? normalizePhotoPaths(fotoPaths)
+    : typeof fotoPaths === 'string' && fotoPaths.trim()
+    ? [fotoPaths.trim()]
+    : [];
+  if (list.length === 0) return;
   try {
-    await supabase.storage.from(STORAGE_BUCKET).remove([fotoPath]);
+    await supabase.storage.from(STORAGE_BUCKET).remove(list);
   } catch {
     // Best-effort cleanup; ignore storage deletion errors
   }
+}
+
+export async function removeBuktiPhoto(fotoPath) {
+  return removeBuktiPhotos(fotoPath ? [fotoPath] : []);
 }
 
 export async function createSignedPhotoUrl(fotoPath, expiresIn = 3600) {
@@ -105,8 +119,44 @@ export async function createSignedPhotoUrl(fotoPath, expiresIn = 3600) {
   return data?.signedUrl || null;
 }
 
-export async function insertSrrAndItems({ userId, srrData, items = [], fotoPath = null }) {
+export async function createSignedPhotoUrls(fotoPaths = [], expiresIn = 3600) {
+  const paths = normalizePhotoPaths(fotoPaths);
+  if (!supabase || paths.length === 0) return {};
+
+  const { data, error } = await supabase.storage
+    .from(STORAGE_BUCKET)
+    .createSignedUrls(paths, expiresIn);
+
+  if (error) throw error;
+
+  const urlMap = {};
+  for (let i = 0; i < (data || []).length; i += 1) {
+    const entry = data[i];
+    const key = entry?.path || paths[i];
+    if (key && entry?.signedUrl) {
+      urlMap[key] = entry.signedUrl;
+    }
+  }
+  return urlMap;
+}
+
+export async function insertSrrAndItems({
+  userId,
+  srrData,
+  items = [],
+  fotoPath = null,
+  fotoPaths = null,
+}) {
   if (!supabase) throw new Error('Konfigurasi Supabase belum tersedia.');
+
+  const combinedPaths = Array.isArray(fotoPaths)
+    ? fotoPath
+      ? [fotoPath, ...fotoPaths]
+      : fotoPaths
+    : fotoPath
+    ? [fotoPath]
+    : [];
+  const photoCols = buildPhotoPayload(combinedPaths);
 
   const { data: insertedSrr, error: srrError } = await supabase
     .from('bs_srr')
@@ -119,10 +169,11 @@ export async function insertSrrAndItems({ userId, srrData, items = [], fotoPath 
       nilai: srrData.nilai,
       catatan: srrData.catatan,
       status: srrData.status,
-      foto_path: fotoPath,
+      foto_path: photoCols.foto_path,
+      foto_paths: photoCols.foto_paths,
     })
     .select(
-      'id, user_id, nomor_srr, toko, tanggal, tanggal_cek, nilai, catatan, status, foto_path, created_at, updated_at'
+      'id, user_id, nomor_srr, toko, tanggal, tanggal_cek, nilai, catatan, status, foto_path, foto_paths, created_at, updated_at'
     )
     .single();
 
@@ -156,6 +207,7 @@ export async function insertSrrAndItems({ userId, srrData, items = [], fotoPath 
   return {
     ...insertedSrr,
     nilai: Number(insertedSrr.nilai) || 0,
+    foto_paths: Array.isArray(insertedSrr.foto_paths) ? insertedSrr.foto_paths : [],
     bs_items: insertedItems,
   };
 }
@@ -171,7 +223,7 @@ export async function updateSrrRecord(srrId, userId, patch) {
     .eq('id', srrId)
     .eq('user_id', userId)
     .select(
-      'id, user_id, nomor_srr, toko, tanggal, tanggal_cek, nilai, catatan, status, foto_path, created_at, updated_at'
+      'id, user_id, nomor_srr, toko, tanggal, tanggal_cek, nilai, catatan, status, foto_path, foto_paths, created_at, updated_at'
     )
     .single();
 
@@ -179,10 +231,11 @@ export async function updateSrrRecord(srrId, userId, patch) {
   return {
     ...data,
     nilai: Number(data.nilai) || 0,
+    foto_paths: Array.isArray(data.foto_paths) ? data.foto_paths : [],
   };
 }
 
-export async function deleteSrrRecord(srrId, userId, fotoPath) {
+export async function deleteSrrRecord(srrId, userId, fotoPathsOrSrr) {
   if (!supabase) throw new Error('Konfigurasi Supabase belum tersedia.');
   const { error } = await supabase
     .from('bs_srr')
@@ -190,8 +243,18 @@ export async function deleteSrrRecord(srrId, userId, fotoPath) {
     .eq('id', srrId)
     .eq('user_id', userId);
   if (error) throw error;
-  if (fotoPath) {
-    await removeBuktiPhoto(fotoPath);
+
+  let pathsToRemove = [];
+  if (Array.isArray(fotoPathsOrSrr)) {
+    pathsToRemove = normalizePhotoPaths(fotoPathsOrSrr);
+  } else if (typeof fotoPathsOrSrr === 'string') {
+    pathsToRemove = normalizePhotoPaths([fotoPathsOrSrr]);
+  } else if (fotoPathsOrSrr && typeof fotoPathsOrSrr === 'object') {
+    pathsToRemove = getPhotoPathsFromSrr(fotoPathsOrSrr);
+  }
+
+  if (pathsToRemove.length > 0) {
+    await removeBuktiPhotos(pathsToRemove);
   }
 }
 

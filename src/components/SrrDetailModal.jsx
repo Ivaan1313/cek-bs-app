@@ -1,23 +1,31 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   KONDISI_OPTIONS,
+  MAX_PHOTOS_PER_SRR,
+  buildPhotoPayload,
   formatRupiah,
   formatTanggalPendek,
   getItemsFromSrr,
+  getPhotoPathsFromSrr,
+  getRemovedPhotoPaths,
   getTodayDateString,
   isValidIsoDate,
   parseRupiahInput,
+  planPhotoAddition,
   resolveItemKondisi,
 } from '../lib/bsLogic.js';
+import { compressImageToJpeg, formatFileSize } from '../lib/imageCompress.js';
 import {
-  createSignedPhotoUrl,
+  createSignedPhotoUrls,
   deleteBsItem,
   deleteSrrRecord,
   insertBsItem,
   mapSupabaseError,
+  removeBuktiPhotos,
   updateSrrRecord,
+  uploadBuktiPhoto,
 } from '../lib/supabase.js';
-import { CloseIcon, TrashIcon } from './Icons.jsx';
+import { CameraIcon, CloseIcon, GalleryIcon, TrashIcon } from './Icons.jsx';
 
 export default function SrrDetailModal({
   srr,
@@ -27,10 +35,18 @@ export default function SrrDetailModal({
   onDeleted,
   onShowToast,
 }) {
-  const [signedUrl, setSignedUrl] = useState(null);
+  const editCameraInputRef = useRef(null);
+  const editGalleryInputRef = useRef(null);
+  const nextEditPhotoIdRef = useRef(1);
+  const editNewPhotosRef = useRef([]);
+
+  const photoPaths = useMemo(() => getPhotoPathsFromSrr(srr), [srr]);
+  const photoPathsKey = photoPaths.join('\n');
+
+  const [signedUrlMap, setSignedUrlMap] = useState({});
   const [photoLoading, setPhotoLoading] = useState(false);
   const [photoError, setPhotoError] = useState('');
-  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxIndex, setLightboxIndex] = useState(null);
 
   const [editing, setEditing] = useState(false);
   const [editToko, setEditToko] = useState(srr.toko || '');
@@ -38,6 +54,15 @@ export default function SrrDetailModal({
   const [editTanggalCek, setEditTanggalCek] = useState(srr.tanggal_cek || '');
   const [editNilai, setEditNilai] = useState(String(srr.nilai ?? 0));
   const [editCatatan, setEditCatatan] = useState(srr.catatan || '');
+  const [editExistingPaths, setEditExistingPaths] = useState(() =>
+    getPhotoPathsFromSrr(srr)
+  );
+  const [editNewPhotos, setEditNewPhotos] = useState([]); // [{ localId, blob, width, height, sizeBytes, previewUrl }]
+  const [editCompressing, setEditCompressing] = useState(false);
+  const [editCompressProgress, setEditCompressProgress] = useState('');
+  const [editPhotoNotice, setEditPhotoNotice] = useState('');
+  const [editPhotoError, setEditPhotoError] = useState('');
+  const [saveProgress, setSaveProgress] = useState('');
 
   const [showAddItem, setShowAddItem] = useState(false);
   const [newNama, setNewNama] = useState('');
@@ -53,27 +78,57 @@ export default function SrrDetailModal({
 
   const items = getItemsFromSrr(srr);
 
+  const lightboxPhotos = useMemo(
+    () =>
+      photoPaths
+        .map((path, index) => ({
+          path,
+          index,
+          url: signedUrlMap[path] || '',
+        }))
+        .filter((entry) => Boolean(entry.url)),
+    [photoPaths, signedUrlMap]
+  );
+
+  useEffect(() => {
+    editNewPhotosRef.current = editNewPhotos;
+  }, [editNewPhotos]);
+
+  useEffect(() => {
+    return () => {
+      for (const item of editNewPhotosRef.current) {
+        if (item?.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      }
+    };
+  }, []);
+
   useEffect(() => {
     setEditToko(srr.toko || '');
     setEditTanggal(srr.tanggal || '');
     setEditTanggalCek(srr.tanggal_cek || '');
     setEditNilai(String(srr.nilai ?? 0));
     setEditCatatan(srr.catatan || '');
-  }, [srr]);
+    if (!editing) {
+      setEditExistingPaths(getPhotoPathsFromSrr(srr));
+    }
+  }, [srr, editing]);
 
   useEffect(() => {
     let active = true;
-    const loadSignedPhoto = async () => {
-      if (!srr.foto_path) {
-        setSignedUrl(null);
+    const loadSignedPhotos = async () => {
+      if (photoPaths.length === 0) {
+        setSignedUrlMap({});
         setPhotoError('');
+        setPhotoLoading(false);
         return;
       }
       setPhotoLoading(true);
       setPhotoError('');
       try {
-        const url = await createSignedPhotoUrl(srr.foto_path, 3600);
-        if (active) setSignedUrl(url);
+        const urls = await createSignedPhotoUrls(photoPaths, 3600);
+        if (active) setSignedUrlMap(urls);
       } catch (err) {
         if (active) {
           setPhotoError(mapSupabaseError(err, 'Gagal memuat foto bukti.'));
@@ -82,25 +137,158 @@ export default function SrrDetailModal({
         if (active) setPhotoLoading(false);
       }
     };
-    loadSignedPhoto();
+    loadSignedPhotos();
     return () => {
       active = false;
     };
-  }, [srr.foto_path]);
+  }, [photoPathsKey]);
 
   useEffect(() => {
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
-        if (lightboxOpen) {
-          setLightboxOpen(false);
+        if (lightboxIndex !== null) {
+          setLightboxIndex(null);
         } else {
           onClose();
+        }
+      } else if (lightboxIndex !== null && lightboxPhotos.length > 1) {
+        if (event.key === 'ArrowRight') {
+          setLightboxIndex((prev) =>
+            prev === null ? null : (prev + 1) % lightboxPhotos.length
+          );
+        } else if (event.key === 'ArrowLeft') {
+          setLightboxIndex((prev) =>
+            prev === null
+              ? null
+              : (prev - 1 + lightboxPhotos.length) % lightboxPhotos.length
+          );
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [lightboxOpen, onClose]);
+  }, [lightboxIndex, lightboxPhotos.length, onClose]);
+
+  const revokeAndClearEditNewPhotos = () => {
+    for (const item of editNewPhotosRef.current) {
+      if (item?.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    }
+    setEditNewPhotos([]);
+    if (editCameraInputRef.current) editCameraInputRef.current.value = '';
+    if (editGalleryInputRef.current) editGalleryInputRef.current.value = '';
+  };
+
+  const openEditMode = () => {
+    revokeAndClearEditNewPhotos();
+    setEditToko(srr.toko || '');
+    setEditTanggal(srr.tanggal || '');
+    setEditTanggalCek(srr.tanggal_cek || '');
+    setEditNilai(String(srr.nilai ?? 0));
+    setEditCatatan(srr.catatan || '');
+    setEditExistingPaths(getPhotoPathsFromSrr(srr));
+    setEditPhotoNotice('');
+    setEditPhotoError('');
+    setErrorMsg('');
+    setEditing(true);
+  };
+
+  const cancelEditMode = () => {
+    revokeAndClearEditNewPhotos();
+    setEditExistingPaths(getPhotoPathsFromSrr(srr));
+    setEditPhotoNotice('');
+    setEditPhotoError('');
+    setErrorMsg('');
+    setEditing(false);
+  };
+
+  const handleEditPhotoSelect = async (event) => {
+    const selectedFiles = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (selectedFiles.length === 0) return;
+
+    const currentCount = editExistingPaths.length + editNewPhotosRef.current.length;
+    const plan = planPhotoAddition(currentCount, selectedFiles, MAX_PHOTOS_PER_SRR);
+
+    setEditPhotoNotice('');
+    setEditPhotoError('');
+
+    if (plan.accepted.length === 0) {
+      setEditPhotoNotice(
+        `Maksimal ${MAX_PHOTOS_PER_SRR} foto per SRR sudah tercapai.`
+      );
+      return;
+    }
+
+    setEditCompressing(true);
+    const added = [];
+    let failedCount = 0;
+    let firstFailMsg = '';
+
+    try {
+      for (let i = 0; i < plan.accepted.length; i += 1) {
+        if (plan.accepted.length > 1) {
+          setEditCompressProgress(
+            `Memproses foto ${i + 1}/${plan.accepted.length}...`
+          );
+        } else {
+          setEditCompressProgress('Memproses foto...');
+        }
+        try {
+          const compressed = await compressImageToJpeg(plan.accepted[i], {
+            maxSide: 1600,
+            quality: 0.82,
+          });
+          const localId = nextEditPhotoIdRef.current;
+          nextEditPhotoIdRef.current += 1;
+          added.push({ ...compressed, localId });
+        } catch (err) {
+          failedCount += 1;
+          if (!firstFailMsg) {
+            firstFailMsg = err?.message || 'Gagal memproses foto.';
+          }
+        }
+      }
+
+      if (added.length > 0) {
+        setEditNewPhotos((prev) => [...prev, ...added]);
+      }
+
+      if (plan.skippedCount > 0) {
+        setEditPhotoNotice(
+          `Maksimal ${MAX_PHOTOS_PER_SRR} foto per SRR. ${plan.skippedCount} foto tambahan tidak dimasukkan.`
+        );
+      }
+
+      if (failedCount > 0) {
+        setEditPhotoError(
+          failedCount === 1
+            ? `${firstFailMsg} Coba pilih foto lain.`
+            : `${failedCount} foto gagal diproses (${firstFailMsg}).`
+        );
+      }
+    } finally {
+      setEditCompressing(false);
+      setEditCompressProgress('');
+    }
+  };
+
+  const handleRemoveEditExistingPhoto = (pathToRemove) => {
+    setEditExistingPaths((prev) => prev.filter((p) => p !== pathToRemove));
+    setEditPhotoNotice('');
+  };
+
+  const handleRemoveEditNewPhoto = (localId) => {
+    setEditNewPhotos((prev) => {
+      const target = prev.find((item) => item.localId === localId);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((item) => item.localId !== localId);
+    });
+    setEditPhotoNotice('');
+  };
 
   const handleStatusChange = async (nextStatus) => {
     if (nextStatus === srr.status || busy) return;
@@ -148,22 +336,73 @@ export default function SrrDetailModal({
       return;
     }
 
+    const totalEditPhotos = editExistingPaths.length + editNewPhotos.length;
+    if (totalEditPhotos > MAX_PHOTOS_PER_SRR) {
+      setErrorMsg(`Maksimal ${MAX_PHOTOS_PER_SRR} foto per SRR.`);
+      return;
+    }
+
     setBusy(true);
+    const uploadedNewPaths = [];
+
     try {
+      // 1. Upload foto baru bila ada
+      for (let i = 0; i < editNewPhotos.length; i += 1) {
+        setSaveProgress(
+          editNewPhotos.length > 1
+            ? `Mengunggah foto baru ${i + 1}/${editNewPhotos.length}...`
+            : 'Mengunggah foto baru...'
+        );
+        try {
+          const uploadedPath = await uploadBuktiPhoto(userId, editNewPhotos[i].blob);
+          uploadedNewPaths.push(uploadedPath);
+        } catch (uploadErr) {
+          if (uploadedNewPaths.length > 0) {
+            await removeBuktiPhotos(uploadedNewPaths);
+          }
+          const prefix =
+            editNewPhotos.length > 1
+              ? `Gagal unggah foto baru ke-${i + 1} dari ${editNewPhotos.length}`
+              : 'Gagal unggah foto baru';
+          setErrorMsg(
+            `${prefix}: ${mapSupabaseError(uploadErr, 'Periksa koneksi internet.')}`
+          );
+          return;
+        }
+      }
+
+      const finalPaths = [...editExistingPaths, ...uploadedNewPaths];
+      const photoCols = buildPhotoPayload(finalPaths);
+      const removedPaths = getRemovedPhotoPaths(photoPaths, finalPaths);
+
+      setSaveProgress('Menyimpan perubahan...');
       const updated = await updateSrrRecord(srr.id, userId, {
         toko: cleanToko,
         tanggal: cleanTanggal,
         tanggal_cek: cleanTanggalCek,
         nilai: parsedNilai,
         catatan: editCatatan.trim() || null,
+        foto_path: photoCols.foto_path,
+        foto_paths: photoCols.foto_paths,
       });
+
+      // Hapus foto lama yang dihapus user dari storage setelah update DB berhasil
+      if (removedPaths.length > 0) {
+        await removeBuktiPhotos(removedPaths);
+      }
+
+      revokeAndClearEditNewPhotos();
       onUpdated({ ...srr, ...updated });
       setEditing(false);
       onShowToast?.('Perubahan SRR berhasil disimpan.');
     } catch (err) {
+      if (uploadedNewPaths.length > 0) {
+        await removeBuktiPhotos(uploadedNewPaths);
+      }
       setErrorMsg(mapSupabaseError(err, 'Gagal menyimpan perubahan SRR.'));
     } finally {
       setBusy(false);
+      setSaveProgress('');
     }
   };
 
@@ -231,7 +470,7 @@ export default function SrrDetailModal({
     setErrorMsg('');
     setBusy(true);
     try {
-      await deleteSrrRecord(srr.id, userId, srr.foto_path);
+      await deleteSrrRecord(srr.id, userId, photoPaths);
       onShowToast?.(`SRR ${srr.nomor_srr} dihapus.`);
       onDeleted(srr.id);
     } catch (err) {
@@ -239,6 +478,15 @@ export default function SrrDetailModal({
       setBusy(false);
     }
   };
+
+  const totalEditPhotos = editExistingPaths.length + editNewPhotos.length;
+  const isEditAtPhotoLimit = totalEditPhotos >= MAX_PHOTOS_PER_SRR;
+  const removedExistingCount = getRemovedPhotoPaths(
+    photoPaths,
+    editExistingPaths
+  ).length;
+  const activeLightboxPhoto =
+    lightboxIndex !== null ? lightboxPhotos[lightboxIndex] || null : null;
 
   return (
     <div
@@ -276,10 +524,12 @@ export default function SrrDetailModal({
           )}
 
           {/* Foto Bukti */}
-          {srr.foto_path && (
+          {photoPaths.length > 0 && !editing && (
             <section className="card">
               <div className="card-title">
-                <span>Foto Bukti</span>
+                <span>
+                  Foto Bukti ({photoPaths.length})
+                </span>
                 <span className="field-hint">Ketuk untuk perbesar</span>
               </div>
               {photoLoading ? (
@@ -289,23 +539,52 @@ export default function SrrDetailModal({
                 </div>
               ) : photoError ? (
                 <div className="alert alert-error">{photoError}</div>
-              ) : signedUrl ? (
-                <button
-                  type="button"
-                  className="detail-photo-btn"
-                  onClick={() => setLightboxOpen(true)}
-                  aria-label="Perbesar foto bukti"
+              ) : (
+                <div
+                  className={`detail-photo-grid ${
+                    photoPaths.length === 1 ? 'single' : ''
+                  }`}
                 >
-                  <img
-                    src={signedUrl}
-                    alt={`Foto bukti SRR ${srr.nomor_srr}`}
-                    className="detail-photo-thumb"
-                    width={600}
-                    height={180}
-                  />
-                  <span className="detail-photo-hint">Perbesar</span>
-                </button>
-              ) : null}
+                  {photoPaths.map((path, idx) => {
+                    const url = signedUrlMap[path];
+                    const lbIdx = lightboxPhotos.findIndex((p) => p.path === path);
+                    if (!url) {
+                      return (
+                        <div key={path} className="detail-photo-missing">
+                          <span className="field-hint">
+                            Foto #{idx + 1} tidak tersedia
+                          </span>
+                        </div>
+                      );
+                    }
+                    return (
+                      <button
+                        key={path}
+                        type="button"
+                        className="detail-photo-btn"
+                        onClick={() => {
+                          if (lbIdx >= 0) setLightboxIndex(lbIdx);
+                        }}
+                        aria-label={`Perbesar foto bukti ${idx + 1}`}
+                      >
+                        <img
+                          src={url}
+                          alt={`Foto bukti ${idx + 1} SRR ${srr.nomor_srr}`}
+                          className="detail-photo-thumb"
+                          width={600}
+                          height={180}
+                        />
+                        {photoPaths.length > 1 && (
+                          <span className="photo-thumb-badge tabular">
+                            #{idx + 1}
+                          </span>
+                        )}
+                        <span className="detail-photo-hint">Perbesar</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           )}
 
@@ -345,12 +624,15 @@ export default function SrrDetailModal({
                 className="btn btn-soft"
                 style={{ padding: '6px 12px', fontSize: '13px' }}
                 onClick={() => {
-                  setEditing((prev) => !prev);
-                  setErrorMsg('');
+                  if (editing) {
+                    cancelEditMode();
+                  } else {
+                    openEditMode();
+                  }
                 }}
-                disabled={busy}
+                disabled={busy || editCompressing}
               >
-                {editing ? 'Batal Edit' : 'Edit Info'}
+                {editing ? 'Batal Edit' : 'Edit Info & Foto'}
               </button>
             </div>
 
@@ -461,12 +743,181 @@ export default function SrrDetailModal({
                     disabled={busy}
                   />
                 </div>
+
+                {/* Kelola Foto dalam Form Edit */}
+                <div className="edit-photo-section">
+                  <div className="card-title" style={{ marginBottom: 0 }}>
+                    <span>Foto Bukti</span>
+                    <span
+                      className={`photo-count-pill tabular ${
+                        isEditAtPhotoLimit ? 'full' : ''
+                      }`}
+                    >
+                      {totalEditPhotos} / {MAX_PHOTOS_PER_SRR} foto
+                    </span>
+                  </div>
+
+                  <input
+                    ref={editCameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="sr-only"
+                    onChange={handleEditPhotoSelect}
+                    disabled={busy || editCompressing || isEditAtPhotoLimit}
+                  />
+                  <input
+                    ref={editGalleryInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="sr-only"
+                    onChange={handleEditPhotoSelect}
+                    disabled={busy || editCompressing || isEditAtPhotoLimit}
+                  />
+
+                  {totalEditPhotos > 0 ? (
+                    <div
+                      className={`photo-grid ${
+                        totalEditPhotos === 1 ? 'single' : ''
+                      }`}
+                    >
+                      {editExistingPaths.map((path, idx) => {
+                        const url = signedUrlMap[path];
+                        return (
+                          <div key={path} className="photo-thumb-card">
+                            <div className="photo-thumb-media">
+                              {url ? (
+                                <img
+                                  src={url}
+                                  alt={`Foto tersimpan ${idx + 1}`}
+                                  className="photo-thumb-img"
+                                  width={400}
+                                  height={160}
+                                />
+                              ) : (
+                                <div className="detail-photo-missing">
+                                  <span className="field-hint">
+                                    Foto #{idx + 1}
+                                  </span>
+                                </div>
+                              )}
+                              <span className="photo-thumb-badge tabular">
+                                #{idx + 1}
+                              </span>
+                            </div>
+                            <div className="photo-thumb-footer">
+                              <span className="photo-meta">Foto tersimpan</span>
+                              <button
+                                type="button"
+                                className="btn btn-danger-outline photo-thumb-remove"
+                                onClick={() => handleRemoveEditExistingPhoto(path)}
+                                disabled={busy || editCompressing}
+                                aria-label={`Hapus foto tersimpan ${idx + 1}`}
+                              >
+                                <TrashIcon size={16} />
+                                Hapus
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {editNewPhotos.map((item, idx) => {
+                        const displayNum = editExistingPaths.length + idx + 1;
+                        return (
+                          <div key={item.localId} className="photo-thumb-card">
+                            <div className="photo-thumb-media">
+                              <img
+                                src={item.previewUrl}
+                                alt={`Foto baru ${displayNum}`}
+                                className="photo-thumb-img"
+                                width={item.width}
+                                height={item.height}
+                              />
+                              <span className="photo-thumb-badge new tabular">
+                                #{displayNum} Baru
+                              </span>
+                            </div>
+                            <div className="photo-thumb-footer">
+                              <span className="photo-meta tabular">
+                                {item.width}x{item.height} ({formatFileSize(item.sizeBytes)})
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-danger-outline photo-thumb-remove"
+                                onClick={() => handleRemoveEditNewPhoto(item.localId)}
+                                disabled={busy || editCompressing}
+                                aria-label={`Hapus foto baru ${displayNum}`}
+                              >
+                                <TrashIcon size={16} />
+                                Hapus
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="field-hint" style={{ margin: 0 }}>
+                      Belum ada foto bukti. Tambahkan dari kamera atau galeri.
+                    </p>
+                  )}
+
+                  {removedExistingCount > 0 && (
+                    <span className="field-hint">
+                      {removedExistingCount} foto lama akan dihapus dari penyimpanan saat perubahan disimpan.
+                    </span>
+                  )}
+
+                  {!isEditAtPhotoLimit ? (
+                    <div className="photo-cta-grid">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => editCameraInputRef.current?.click()}
+                        disabled={busy || editCompressing}
+                      >
+                        <CameraIcon size={18} />
+                        {editCompressing
+                          ? editCompressProgress || 'Memproses...'
+                          : '+ Foto Kamera'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => editGalleryInputRef.current?.click()}
+                        disabled={busy || editCompressing}
+                      >
+                        <GalleryIcon size={18} />
+                        + Dari Galeri
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="alert alert-info" role="status">
+                      Maksimal {MAX_PHOTOS_PER_SRR} foto tercapai. Hapus salah satu foto jika ingin menambah lagi.
+                    </div>
+                  )}
+
+                  {editPhotoNotice && (
+                    <div className="alert alert-warn" role="status">
+                      {editPhotoNotice}
+                    </div>
+                  )}
+
+                  {editPhotoError && (
+                    <div className="alert alert-error" role="alert">
+                      {editPhotoError}
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="submit"
                   className="btn btn-primary btn-block"
-                  disabled={busy}
+                  disabled={busy || editCompressing}
                 >
-                  {busy ? 'Menyimpan...' : 'Simpan Perubahan'}
+                  {busy ? saveProgress || 'Menyimpan...' : 'Simpan Perubahan'}
                 </button>
               </form>
             )}
@@ -674,29 +1125,59 @@ export default function SrrDetailModal({
         </div>
       </div>
 
-      {lightboxOpen && signedUrl && (
+      {activeLightboxPhoto && (
         <div
           className="lightbox-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="Pratinjau foto ukuran penuh"
-          onClick={() => setLightboxOpen(false)}
+          onClick={() => setLightboxIndex(null)}
         >
-          <button
-            type="button"
-            className="lightbox-close"
-            onClick={() => setLightboxOpen(false)}
-          >
-            Tutup
-          </button>
+          <div className="lightbox-topbar" onClick={(e) => e.stopPropagation()}>
+            <span className="lightbox-counter tabular">
+              Foto {lightboxIndex + 1} / {lightboxPhotos.length}
+            </span>
+            <button
+              type="button"
+              className="lightbox-close"
+              onClick={() => setLightboxIndex(null)}
+            >
+              Tutup
+            </button>
+          </div>
           <img
-            src={signedUrl}
-            alt={`Foto ukuran penuh SRR ${srr.nomor_srr}`}
+            src={activeLightboxPhoto.url}
+            alt={`Foto ${lightboxIndex + 1} ukuran penuh SRR ${srr.nomor_srr}`}
             className="lightbox-img"
             width={1200}
             height={900}
             onClick={(e) => e.stopPropagation()}
           />
+          {lightboxPhotos.length > 1 && (
+            <div className="lightbox-nav" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="lightbox-nav-btn"
+                onClick={() =>
+                  setLightboxIndex(
+                    (lightboxIndex - 1 + lightboxPhotos.length) %
+                      lightboxPhotos.length
+                  )
+                }
+              >
+                Sebelumnya
+              </button>
+              <button
+                type="button"
+                className="lightbox-nav-btn"
+                onClick={() =>
+                  setLightboxIndex((lightboxIndex + 1) % lightboxPhotos.length)
+                }
+              >
+                Berikutnya
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

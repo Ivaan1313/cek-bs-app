@@ -1,3 +1,5 @@
+export const MAX_PHOTOS_PER_SRR = 10;
+
 export const KONDISI_OPTIONS = [
   'Rusak',
   'Kedaluwarsa',
@@ -143,6 +145,69 @@ export function getItemsFromSrr(srr) {
   if (Array.isArray(srr.bs_items)) return srr.bs_items;
   if (Array.isArray(srr.items)) return srr.items;
   return [];
+}
+
+export function normalizePhotoPaths(paths = []) {
+  if (!Array.isArray(paths)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const raw of paths) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+export function getPhotoPathsFromSrr(srr) {
+  if (!srr || typeof srr !== 'object') return [];
+  const candidates = [];
+  if (typeof srr.foto_path === 'string' && srr.foto_path.trim()) {
+    candidates.push(srr.foto_path.trim());
+  }
+  if (Array.isArray(srr.foto_paths)) {
+    for (const p of srr.foto_paths) {
+      candidates.push(p);
+    }
+  }
+  return normalizePhotoPaths(candidates);
+}
+
+export function buildPhotoPayload(paths = []) {
+  const cleaned = normalizePhotoPaths(paths);
+  return {
+    foto_path: cleaned[0] || null,
+    foto_paths: cleaned,
+  };
+}
+
+export function getRemovedPhotoPaths(originalPaths = [], nextPaths = []) {
+  const orig = normalizePhotoPaths(originalPaths);
+  const nextSet = new Set(normalizePhotoPaths(nextPaths));
+  return orig.filter((p) => !nextSet.has(p));
+}
+
+export function planPhotoAddition(
+  currentCount,
+  incomingItems = [],
+  maxPhotos = MAX_PHOTOS_PER_SRR
+) {
+  const limit = Math.max(0, Number(maxPhotos) || 0);
+  const current = Math.max(0, Number(currentCount) || 0);
+  const list = Array.from(incomingItems || []).filter(Boolean);
+  const remainingSlots = Math.max(0, limit - current);
+  const accepted = list.slice(0, remainingSlots);
+  const skippedCount = Math.max(0, list.length - accepted.length);
+  const limitReached = current + accepted.length >= limit;
+  return {
+    accepted,
+    skippedCount,
+    remainingSlots,
+    limitReached,
+    maxPhotos: limit,
+  };
 }
 
 export function filterAndSearchSrr(srrList = [], { query = '', status = 'semua' } = {}) {

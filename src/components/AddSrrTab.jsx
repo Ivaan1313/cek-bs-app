@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   KONDISI_OPTIONS,
+  MAX_PHOTOS_PER_SRR,
   formatRupiah,
   getTodayDateString,
   isSupabaseDuplicateSrrError,
   parseRupiahInput,
+  planPhotoAddition,
   validateSrrForm,
 } from '../lib/bsLogic.js';
 import { blobToBase64, compressImageToJpeg, formatFileSize } from '../lib/imageCompress.js';
@@ -12,7 +14,7 @@ import { mergeScannedDataIntoForm } from '../lib/srrOcr.js';
 import {
   insertSrrAndItems,
   mapSupabaseError,
-  removeBuktiPhoto,
+  removeBuktiPhotos,
   uploadBuktiPhoto,
 } from '../lib/supabase.js';
 import { CameraIcon, GalleryIcon, ScanDocIcon, TrashIcon } from './Icons.jsx';
@@ -31,13 +33,17 @@ function createEmptyItem(id) {
 
 export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast }) {
   const nextItemIdRef = useRef(2);
+  const nextPhotoIdRef = useRef(1);
   const cameraInputRef = useRef(null);
   const galleryInputRef = useRef(null);
   const scanAbortRef = useRef(null);
+  const photosRef = useRef([]);
 
-  const [photo, setPhoto] = useState(null); // { blob, width, height, sizeBytes, previewUrl }
+  const [photos, setPhotos] = useState([]); // [{ localId, blob, width, height, sizeBytes, previewUrl }]
   const [compressing, setCompressing] = useState(false);
+  const [compressProgress, setCompressProgress] = useState('');
   const [photoError, setPhotoError] = useState('');
+  const [photoNotice, setPhotoNotice] = useState('');
   const [readingPhoto, setReadingPhoto] = useState(false);
   const [scanStatus, setScanStatus] = useState('idle'); // 'idle' | 'success' | 'empty' | 'error'
   const [scanMessage, setScanMessage] = useState('');
@@ -55,14 +61,21 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
   const [submitError, setSubmitError] = useState('');
   const [uploadFailed, setUploadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveProgress, setSaveProgress] = useState('');
+
+  useEffect(() => {
+    photosRef.current = photos;
+  }, [photos]);
 
   useEffect(() => {
     return () => {
-      if (photo?.previewUrl) {
-        URL.revokeObjectURL(photo.previewUrl);
+      for (const item of photosRef.current) {
+        if (item?.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+        }
       }
     };
-  }, [photo]);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -78,39 +91,117 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
     setScanMessage('');
   };
 
-  const clearPhoto = () => {
+  const clearAllPhotos = () => {
     resetScanState();
-    setPhoto(null);
+    for (const item of photosRef.current) {
+      if (item?.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    }
+    setPhotos([]);
     setPhotoError('');
+    setPhotoNotice('');
     setUploadFailed(false);
     if (cameraInputRef.current) cameraInputRef.current.value = '';
     if (galleryInputRef.current) galleryInputRef.current.value = '';
   };
 
-  const handlePhotoSelect = async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-
-    resetScanState();
+  const removePhotoAt = (localId) => {
+    const isFirstPhoto = photos[0]?.localId === localId;
+    if (isFirstPhoto) {
+      resetScanState();
+    }
+    setPhotos((prev) => {
+      const target = prev.find((p) => p.localId === localId);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((p) => p.localId !== localId);
+    });
     setPhotoError('');
+    setPhotoNotice('');
     setUploadFailed(false);
+  };
+
+  const handlePhotoSelect = async (event) => {
+    const selectedFiles = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (selectedFiles.length === 0) return;
+
+    const currentCount = photosRef.current.length;
+    const plan = planPhotoAddition(currentCount, selectedFiles, MAX_PHOTOS_PER_SRR);
+
+    setPhotoError('');
+    setPhotoNotice('');
+    setUploadFailed(false);
+
+    if (plan.accepted.length === 0) {
+      setPhotoNotice(
+        `Maksimal ${MAX_PHOTOS_PER_SRR} foto per SRR sudah tercapai.`
+      );
+      return;
+    }
+
+    if (currentCount === 0) {
+      resetScanState();
+    }
+
     setCompressing(true);
+    const added = [];
+    let failedCount = 0;
+    let firstFailMsg = '';
+
     try {
-      const compressed = await compressImageToJpeg(file, {
-        maxSide: 1600,
-        quality: 0.82,
-      });
-      setPhoto(compressed);
-    } catch (err) {
-      setPhotoError(err?.message || 'Gagal memproses foto. Coba pilih foto lain.');
+      for (let i = 0; i < plan.accepted.length; i += 1) {
+        if (plan.accepted.length > 1) {
+          setCompressProgress(`Memproses foto ${i + 1}/${plan.accepted.length}...`);
+        } else {
+          setCompressProgress('Memproses foto...');
+        }
+        try {
+          const compressed = await compressImageToJpeg(plan.accepted[i], {
+            maxSide: 1600,
+            quality: 0.82,
+          });
+          const localId = nextPhotoIdRef.current;
+          nextPhotoIdRef.current += 1;
+          added.push({ ...compressed, localId });
+        } catch (err) {
+          failedCount += 1;
+          if (!firstFailMsg) {
+            firstFailMsg = err?.message || 'Gagal memproses foto.';
+          }
+        }
+      }
+
+      if (added.length > 0) {
+        setPhotos((prev) => [...prev, ...added]);
+      }
+
+      if (plan.skippedCount > 0) {
+        setPhotoNotice(
+          `Maksimal ${MAX_PHOTOS_PER_SRR} foto per SRR. ${plan.skippedCount} foto tambahan tidak dimasukkan.`
+        );
+      }
+
+      if (failedCount > 0) {
+        setPhotoError(
+          failedCount === 1
+            ? `${firstFailMsg} Coba pilih foto lain.`
+            : `${failedCount} foto gagal diproses (${firstFailMsg}).`
+        );
+      }
     } finally {
       setCompressing(false);
+      setCompressProgress('');
     }
   };
 
+  const firstPhoto = photos[0] || null;
+  const isAtPhotoLimit = photos.length >= MAX_PHOTOS_PER_SRR;
+
   const handleAutoReadPhoto = async () => {
-    if (!photo?.blob || readingPhoto || saving || compressing) return;
+    if (!firstPhoto?.blob || readingPhoto || saving || compressing) return;
 
     scanAbortRef.current?.abort();
     const controller = new AbortController();
@@ -121,8 +212,8 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
     setScanMessage('');
 
     try {
-      const imageBase64 = await blobToBase64(photo.blob);
-      const mimeType = photo.blob.type || 'image/jpeg';
+      const imageBase64 = await blobToBase64(firstPhoto.blob);
+      const mimeType = firstPhoto.blob.type || 'image/jpeg';
 
       const response = await fetch('/api/baca-srr', {
         method: 'POST',
@@ -238,7 +329,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
   };
 
   const resetForm = () => {
-    clearPhoto();
+    clearAllPhotos();
     setNomorSrr('');
     setToko('');
     setTanggal(getTodayDateString());
@@ -282,40 +373,57 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
     }
 
     setSaving(true);
-    let uploadedPath = null;
+    const uploadedPaths = [];
+    const hadPhotos = photos.length > 0;
 
     try {
-      // 1. Upload foto bukti terlebih dahulu bila ada dan tidak dilewati
-      if (photo?.blob && !skipPhoto) {
-        try {
-          uploadedPath = await uploadBuktiPhoto(userId, photo.blob);
-        } catch (uploadErr) {
-          setUploadFailed(true);
-          setSubmitError(
-            `Gagal unggah foto bukti: ${mapSupabaseError(uploadErr, 'Periksa koneksi internet.')}`
+      // 1. Upload semua foto bukti terlebih dahulu bila ada dan tidak dilewati
+      if (hadPhotos && !skipPhoto) {
+        for (let i = 0; i < photos.length; i += 1) {
+          setSaveProgress(
+            photos.length > 1
+              ? `Mengunggah foto ${i + 1}/${photos.length}...`
+              : 'Mengunggah foto...'
           );
-          return;
+          try {
+            const path = await uploadBuktiPhoto(userId, photos[i].blob);
+            uploadedPaths.push(path);
+          } catch (uploadErr) {
+            if (uploadedPaths.length > 0) {
+              await removeBuktiPhotos(uploadedPaths);
+            }
+            setUploadFailed(true);
+            const prefix =
+              photos.length > 1
+                ? `Gagal unggah foto ke-${i + 1} dari ${photos.length}`
+                : 'Gagal unggah foto bukti';
+            setSubmitError(
+              `${prefix}: ${mapSupabaseError(uploadErr, 'Periksa koneksi internet.')}`
+            );
+            return;
+          }
         }
       }
 
       // 2. Insert ke bs_srr lalu bs_items
+      setSaveProgress('Menyimpan SRR...');
       const created = await insertSrrAndItems({
         userId,
         srrData: validation.data,
         items: validation.data.items,
-        fotoPath: uploadedPath,
+        fotoPaths: uploadedPaths,
       });
 
       resetForm();
       onShowToast?.(
-        skipPhoto && photo
+        skipPhoto && hadPhotos
           ? `SRR ${created.nomor_srr} tersimpan tanpa foto.`
           : `SRR ${created.nomor_srr} berhasil disimpan.`
       );
       onSaved?.(created);
     } catch (err) {
-      if (uploadedPath) {
-        await removeBuktiPhoto(uploadedPath);
+      if (uploadedPaths.length > 0) {
+        await removeBuktiPhotos(uploadedPaths);
       }
       if (isSupabaseDuplicateSrrError(err)) {
         setFieldErrors((prev) => ({
@@ -328,6 +436,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
       }
     } finally {
       setSaving(false);
+      setSaveProgress('');
     }
   };
 
@@ -344,8 +453,15 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
       <section className="card photo-box" aria-labelledby="foto-bukti-heading">
         <div className="card-title">
           <span id="foto-bukti-heading">1. Foto Bukti SRR</span>
-          <span className="field-hint">Otomatis kompres maks 1600px</span>
+          <span
+            className={`photo-count-pill tabular ${isAtPhotoLimit ? 'full' : ''}`}
+          >
+            {photos.length} / {MAX_PHOTOS_PER_SRR} foto
+          </span>
         </div>
+        <span className="field-hint">
+          Bisa pilih banyak foto sekaligus dari galeri atau tambah satu-satu dari kamera. Otomatis kompres maks 1600px.
+        </span>
 
         <input
           ref={cameraInputRef}
@@ -354,18 +470,19 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
           capture="environment"
           className="sr-only"
           onChange={handlePhotoSelect}
-          disabled={saving || compressing || readingPhoto}
+          disabled={saving || compressing || readingPhoto || isAtPhotoLimit}
         />
         <input
           ref={galleryInputRef}
           type="file"
           accept="image/*"
+          multiple
           className="sr-only"
           onChange={handlePhotoSelect}
-          disabled={saving || compressing || readingPhoto}
+          disabled={saving || compressing || readingPhoto || isAtPhotoLimit}
         />
 
-        {!photo ? (
+        {photos.length === 0 ? (
           <div className="photo-cta-grid">
             <button
               type="button"
@@ -374,7 +491,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
               disabled={saving || compressing}
             >
               <CameraIcon size={20} />
-              {compressing ? 'Memproses...' : 'Foto Bukti'}
+              {compressing ? compressProgress || 'Memproses...' : 'Foto Kamera'}
             </button>
             <button
               type="button"
@@ -383,54 +500,73 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
               disabled={saving || compressing}
             >
               <GalleryIcon size={18} />
-              Galeri
+              Pilih Galeri
             </button>
           </div>
         ) : (
           <>
-            <div className="photo-preview-card">
-              <img
-                src={photo.previewUrl}
-                alt="Pratinjau foto bukti SRR"
-                className="photo-preview-img"
-                width={photo.width}
-                height={photo.height}
-              />
-              <div className="photo-preview-bar">
-                <span className="photo-meta tabular">
-                  JPEG {photo.width}x{photo.height} px ({formatFileSize(photo.sizeBytes)})
-                </span>
-                <div className="photo-actions">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => cameraInputRef.current?.click()}
-                    disabled={saving || compressing || readingPhoto}
-                  >
-                    <CameraIcon size={17} />
-                    Ganti Kamera
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => galleryInputRef.current?.click()}
-                    disabled={saving || compressing || readingPhoto}
-                  >
-                    <GalleryIcon size={17} />
-                    Galeri
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger-outline"
-                    onClick={clearPhoto}
-                    disabled={saving || readingPhoto}
-                  >
-                    <TrashIcon size={17} />
-                    Hapus
-                  </button>
+            <div
+              className={`photo-grid ${photos.length === 1 ? 'single' : ''}`}
+            >
+              {photos.map((item, idx) => (
+                <div key={item.localId} className="photo-thumb-card">
+                  <div className="photo-thumb-media">
+                    <img
+                      src={item.previewUrl}
+                      alt={`Pratinjau foto bukti ${idx + 1}`}
+                      className="photo-thumb-img"
+                      width={item.width}
+                      height={item.height}
+                    />
+                    <span className="photo-thumb-badge tabular">
+                      {idx === 0 && photos.length > 1 ? '#1 Utama' : `#${idx + 1}`}
+                    </span>
+                  </div>
+                  <div className="photo-thumb-footer">
+                    <span className="photo-meta tabular">
+                      {item.width}x{item.height} ({formatFileSize(item.sizeBytes)})
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-danger-outline photo-thumb-remove"
+                      onClick={() => removePhotoAt(item.localId)}
+                      disabled={saving || readingPhoto}
+                      aria-label={`Hapus foto nomor ${idx + 1}`}
+                    >
+                      <TrashIcon size={16} />
+                      Hapus
+                    </button>
+                  </div>
                 </div>
-              </div>
+              ))}
             </div>
+
+            {!isAtPhotoLimit ? (
+              <div className="photo-cta-grid">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => cameraInputRef.current?.click()}
+                  disabled={saving || compressing || readingPhoto}
+                >
+                  <CameraIcon size={18} />
+                  {compressing ? compressProgress || 'Memproses...' : '+ Foto Kamera'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => galleryInputRef.current?.click()}
+                  disabled={saving || compressing || readingPhoto}
+                >
+                  <GalleryIcon size={18} />
+                  + Dari Galeri
+                </button>
+              </div>
+            ) : (
+              <div className="alert alert-info" role="status">
+                Maksimal {MAX_PHOTOS_PER_SRR} foto tercapai. Hapus salah satu foto jika ingin menambah foto lain.
+              </div>
+            )}
 
             <button
               type="button"
@@ -450,6 +586,11 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
                 </>
               )}
             </button>
+            {photos.length > 1 && (
+              <span className="field-hint">
+                Baca otomatis membaca dari foto pertama (#1).
+              </span>
+            )}
 
             {scanStatus === 'success' && scanMessage && (
               <div className="alert alert-ok" role="status">
@@ -467,6 +608,12 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
               </div>
             )}
           </>
+        )}
+
+        {photoNotice && (
+          <div className="alert alert-warn" role="status">
+            {photoNotice}
+          </div>
         )}
 
         {photoError && (
@@ -857,7 +1004,7 @@ export default function AddSrrTab({ userId, existingSrr, onSaved, onShowToast })
         style={{ minHeight: '52px', fontSize: '15px' }}
         disabled={saving || compressing || readingPhoto}
       >
-        {saving ? 'Menyimpan SRR...' : 'Simpan SRR'}
+        {saving ? saveProgress || 'Menyimpan SRR...' : 'Simpan SRR'}
       </button>
     </form>
   );

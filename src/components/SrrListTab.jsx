@@ -4,6 +4,7 @@ import {
   formatRupiah,
   formatTanggalPendek,
   getItemsFromSrr,
+  getPhotoPathsFromSrr,
   getStatusLabel,
   groupSrrByDate,
   summarizeSrr,
@@ -228,6 +229,7 @@ export default function SrrListTab({
                   <div>
                     {group.items.map((srr) => {
                       const itemCount = getItemsFromSrr(srr).length;
+                      const photoCount = getPhotoPathsFromSrr(srr).length;
                       return (
                         <button
                           key={srr.id}
@@ -253,10 +255,16 @@ export default function SrrListTab({
                             <span>Tanggal Cek: {formatTanggalPendek(srr.tanggal_cek)}</span>
                             <span>&middot;</span>
                             <span>{itemCount} item</span>
-                            {srr.foto_path ? (
+                            {photoCount > 0 ? (
                               <>
                                 <span>&middot;</span>
-                                <span>Ada foto</span>
+                                <span
+                                  className={
+                                    photoCount > 1 ? 'photo-count-badge' : undefined
+                                  }
+                                >
+                                  {photoCount > 1 ? `${photoCount} foto` : 'Ada foto'}
+                                </span>
                               </>
                             ) : null}
                           </div>
